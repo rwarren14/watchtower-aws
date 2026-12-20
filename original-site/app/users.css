@@ -1,0 +1,65 @@
+.users-page .intro p { color:var(--mid); margin-top:6px }
+.users-page .intro { display:flex; align-items:center }
+.user-layout { display:grid; grid-template-columns:minmax(0,1fr) minmax(245px,24%); align-items:start; gap:20px }
+.user-guide { padding:24px }
+.user-guide h2,.user-dialog h2 { font-size:1.25rem }
+.user-guide h3 { margin:0 0 6px; font-size:1rem }
+.user-guide svg { color:var(--green); width:18px }
+.user-guide p,.user-dialog p { font-size:1rem; color:var(--mid) }
+.user-guide>div { margin-top:18px; padding-top:18px; border-top:1px solid var(--line) }
+.users-page .toolbar { flex-direction:row; align-items:center }
+.users-page .search { max-width:390px; min-width:0; flex:1 }
+.users-page .search input { font-size:1rem }
+.user-feedback { font-size:.9rem; color:var(--green); overflow-wrap:anywhere }
+.user-feedback { display:flex; gap:8px; align-items:center; padding:12px 18px; background:#edf7f1 }
+.users-page .list>.error { margin:0 18px 18px }
+.users-page ul { list-style:none; padding:0; margin:0 }
+.users-page .user-row { display:grid; grid-template-columns:minmax(0,1fr) 12% 15% minmax(210px,26%); gap:10px; align-items:center; padding:16px 22px; border-top:1px solid var(--line); color:var(--ink); margin:0 }
+.users-page li.user-row { min-height:82px }
+.users-page .user-head { background:#f7f9f8; font-size:.875rem; color:var(--mid); font-weight:550; padding-block:12px }
+.user-head span:last-child { text-align:right }
+.user-identity { overflow-wrap:anywhere }
+.user-identity small,.user-dialog small { display:block; margin-top:4px }
+.user-status { display:inline-block; justify-self:start; border-radius:16px; font-size:.875rem; font-weight:500; padding:4px 10px; background:#edf1ef; color:#48625c }
+.user-status.active { color:#17614a; background:#e3f4ed }
+.user-status.pending { color:#815419; background:#fff5d9 }
+.user-status.expired { color:#8c3522; background:#fff0e8 }
+.user-ops,.user-actions { display:flex; flex-wrap:wrap; align-items:center; justify-content:flex-end; gap:4px 16px }
+.user-ops button { min-height:36px }
+.user-ops .user-risk,.user-identity .user-failure { color:#9e3f2b }
+.users-page .user-dialog { width:min(94%,510px); height:fit-content; max-height:94dvh; overscroll-behavior:contain }
+.user-dialog .drawerTop { position:sticky; top:0; z-index:1 }
+.user-dialog .user-body { padding:22px 28px 28px; overflow-wrap:anywhere }
+.user-body p { margin:0 0 18px }
+.user-body .user-recipient { color:var(--ink); background:var(--light); padding:13px 16px; border-radius:9px }
+.user-body fieldset { padding:0; border:0; margin:0; min-width:0 }
+.user-body legend { font-size:.93rem; font-weight:550; padding:0; margin-bottom:9px }
+.user-body fieldset label { display:flex; gap:10px; align-items:flex-start; border:1px solid var(--line); border-radius:9px; padding:12px 14px; cursor:pointer }
+.user-body fieldset label+label { margin-top:8px }
+.user-body fieldset label:has(:checked) { border-color:var(--green); background:#f0f9f4 }
+.user-body input[type=radio] { accent-color:var(--green); margin:3px 0 0; height:17px; width:17px; flex-shrink:0 }
+.user-body input[type=radio]:focus-visible { outline:3px solid #4cb59b; outline-offset:2px }
+.user-body small { color:var(--mid) }
+.user-body .user-actions { margin-top:22px; gap:10px }
+.user-body .user-actions .user-danger { background:#9a3825 }
+.user-body .user-actions .user-danger:hover { background:#812f20 }
+@media (max-width:1120px) {
+  .user-layout { grid-template-columns:1fr }
+  .user-guide { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:16px }
+  .user-guide h2 { grid-column:1/-1 }
+  .user-guide>div { margin:0; padding:0; border:0 }
+}
+@media (max-width:740px) {
+  .user-layout { grid-template-columns:minmax(0,1fr); gap:16px }
+  .users-page .intro { gap:8px }
+  .users-page .intro p { font-size:.9rem }
+  .users-page .user-row { grid-template-columns:auto 1fr; gap:10px; padding:15px 16px }
+  .users-page .user-head { display:none }
+  .user-identity,.user-ops { grid-column:1/-1 }
+  .user-ops { justify-content:flex-start; margin-top:-4px; gap:6px 20px }
+  .user-guide { display:block; padding:18px }
+  .user-guide>div { margin-top:18px }
+  .user-dialog .user-body { padding:18px }
+  .user-body .user-actions { gap:8px }
+  .user-body .user-actions>* { padding-inline:12px }
+}

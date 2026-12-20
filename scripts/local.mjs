@@ -1,0 +1,39 @@
+import {createServer} from 'node:http'
+import {createRequire} from 'node:module'
+import {build} from 'esbuild'
+import {cp,mkdir} from 'node:fs/promises'
+import {resolve} from 'node:path'
+
+if(process.env.AWS_LAMBDA_FUNCTION_NAME)throw Error('Preview runs on a local workstation only')
+const port=5173
+const host='127.0.0.1'
+const origin='http://'+host+':'+port
+Object.assign(process.env,{APP_ORIGIN:origin,OWNER_EMAIL:'owner@example.test',
+  SENDER_EMAIL:'sender@example.test',LOCAL_TEST:'1'})
+// A separate preview bundle lets the web API and owner bootstrap share one
+// in-memory table. No preview code or bootstrap route is packaged for Lambda.
+await mkdir('dist/local',{recursive:true})
+await cp('dist/api/public','dist/local/public',{recursive:true,force:true})
+await build({stdin:{contents:"export {handler} from './src/api.ts';export {bootstrap} from './src/identity.ts'",
+  resolveDir:resolve('.')},bundle:true,platform:'node',format:'cjs',target:'node24',outfile:'dist/local/preview.cjs'})
+const {handler,bootstrap}=createRequire(import.meta.url)('../dist/local/preview.cjs')
+const server=createServer(async(req,res)=>{
+  try{
+    if(req.headers.host!==host+':'+port){res.writeHead(403).end();return}
+    const url=new URL(req.url,origin)
+    const chunks=[]
+    let size=0
+    for await (const part of req) {
+      if((size+=part.length)>8192){res.writeHead(413).end();return}
+      chunks.push(part)
+    }
+    const r=await handler({rawPath:url.pathname,rawQueryString:url.search.slice(1),headers:req.headers,
+      requestContext:{http:{method:req.method,sourceIp:host}},body:Buffer.concat(chunks).toString('utf8')})
+    res.writeHead(r.statusCode,{...r.headers,...(r.cookies?{'Set-Cookie':r.cookies}:{})})
+    res.end(r.body)
+  }catch{res.writeHead(500).end()}
+})
+server.listen(port,host,async()=>{
+  const {url}=await bootstrap()
+  console.log('Private local demo only. Open once within 15 minutes to set a test password.\n'+url)
+})

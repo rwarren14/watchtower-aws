@@ -1,0 +1,435 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: Watchtower DNS intelligence, invite-only web app and separate scheduled workers.
+
+Parameters:
+  OwnerEmail:
+    Type: String
+    Description: Lowercase email address for the initial administrator. Keep this value stable.
+    MaxLength: 254
+    AllowedPattern: '^(?!\.)(?!.*\.\.)(?!.*\.@)[a-z0-9_.+''-]{1,64}@(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$'
+  SenderEmail:
+    Type: String
+    Description: Exact lowercase SES email identity already verified in this Region for invitation delivery.
+    MaxLength: 254
+    AllowedPattern: '^(?!\.)(?!.*\.\.)(?!.*\.@)[a-z0-9_.+''-]{1,64}@(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$'
+  EnableMonitoring:
+    Type: String
+    Default: 'true'
+    AllowedValues: ['true', 'false']
+  EnableDelivery:
+    Type: String
+    Default: 'true'
+    AllowedValues: ['true', 'false']
+
+Conditions:
+  MonitoringEnabled: !Equals [!Ref EnableMonitoring, 'true']
+  DeliveryEnabled: !Equals [!Ref EnableDelivery, 'true']
+
+Globals:
+  Function:
+    Runtime: nodejs24.x
+    Architectures: [x86_64]
+    Handler: index.handler
+    MemorySize: 1024
+    Environment:
+      Variables:
+        TABLE_NAME: !Ref Records
+        OWNER_EMAIL: !Ref OwnerEmail
+        SENDER_EMAIL: !Ref SenderEmail
+        APP_ORIGIN: !Sub 'https://${HttpApi}.execute-api.${AWS::Region}.${AWS::URLSuffix}'
+        TOPIC_ARN: !Ref Alerts
+
+Resources:
+  Records:
+    Type: AWS::DynamoDB::Table
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - { AttributeName: pk, AttributeType: S }
+        - { AttributeName: sk, AttributeType: S }
+      KeySchema:
+        - { AttributeName: pk, KeyType: HASH }
+        - { AttributeName: sk, KeyType: RANGE }
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+      SSESpecification:
+        SSEEnabled: true
+      TimeToLiveSpecification:
+        AttributeName: ttl
+        Enabled: true
+
+  Alerts:
+    Type: AWS::SNS::Topic
+
+  AlarmPublisher:
+    Type: AWS::SNS::TopicPolicy
+    Properties:
+      Topics: [!Ref Alerts]
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: ForwardStackAlarms
+            Effect: Allow
+            Principal: { Service: cloudwatch.amazonaws.com }
+            Action: sns:Publish
+            Resource: !Ref Alerts
+            Condition:
+              StringEquals:
+                aws:SourceAccount: !Ref AWS::AccountId
+              ArnEquals:
+                aws:SourceArn:
+                  - !GetAtt ApiErrors.Arn
+                  - !GetAtt MonitorErrors.Arn
+                  - !GetAtt DeliveryErrors.Arn
+                  - !GetAtt BootstrapErrors.Arn
+
+  # Only the browser Lambda is reachable through API Gateway.
+  HttpApi:
+    Type: AWS::ApiGatewayV2::Api
+    Properties:
+      Name: !Sub '${AWS::StackName}-web'
+      ProtocolType: HTTP
+  WebIntegration:
+    Type: AWS::ApiGatewayV2::Integration
+    Properties:
+      ApiId: !Ref HttpApi
+      IntegrationType: AWS_PROXY
+      IntegrationUri: !GetAtt Api.Arn
+      PayloadFormatVersion: '2.0'
+      TimeoutInMillis: 29000
+  WebRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: '$default'
+      Target: !Sub 'integrations/${WebIntegration}'
+  WebStage:
+    Type: AWS::ApiGatewayV2::Stage
+    DependsOn: WebRoute
+    Properties:
+      ApiId: !Ref HttpApi
+      StageName: '$default'
+      AutoDeploy: true
+      DefaultRouteSettings:
+        ThrottlingRateLimit: 20
+        ThrottlingBurstLimit: 40
+  AllowHttp:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref Api
+      Action: lambda:InvokeFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub 'arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${HttpApi}/*'
+
+  # Separate roles protect credentials and restrict each function to its partitions.
+  # U users, S credentials and sessions, I invitations, R rate limits, D dispatch metadata.
+  # A findings, H history and M monitor state.
+  ApiLogs:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      RetentionInDays: 30
+  ApiRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: { Service: lambda.amazonaws.com }
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: ApiRuntime
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                Resource: !GetAtt ApiLogs.Arn
+              - Effect: Allow
+                Action: [dynamodb:GetItem, dynamodb:Query]
+                Resource: !GetAtt Records.Arn
+                Condition:
+                  'Null': { 'dynamodb:LeadingKeys': 'false' }
+                  ForAllValues:StringEquals:
+                    dynamodb:LeadingKeys: [U, S, I, R, D, A, H, M]
+              - Effect: Allow
+                Action: [dynamodb:PutItem]
+                Resource: !GetAtt Records.Arn
+                Condition:
+                  'Null': { 'dynamodb:LeadingKeys': 'false' }
+                  ForAllValues:StringEquals:
+                    dynamodb:LeadingKeys: [U, S, R, A]
+              - Effect: Allow
+                Action: [dynamodb:DeleteItem]
+                Resource: !GetAtt Records.Arn
+                Condition:
+                  'Null': { 'dynamodb:LeadingKeys': 'false' }
+                  ForAllValues:StringEquals:
+                    dynamodb:LeadingKeys: [U, S, I, R]
+              - Effect: Allow
+                Action: [dynamodb:ConditionCheckItem]
+                Resource: !GetAtt Records.Arn
+                Condition:
+                  'Null': { 'dynamodb:LeadingKeys': 'false' }
+                  ForAllValues:StringEquals:
+                    dynamodb:LeadingKeys: [U, S, A]
+  Api:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: dist/api/
+      Timeout: 25
+      Role: !GetAtt ApiRole.Arn
+      LoggingConfig:
+        LogGroup: !Ref ApiLogs
+  ApiErrors:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: Watchtower api function reported an invocation error.
+      Namespace: AWS/Lambda
+      MetricName: Errors
+      Dimensions:
+        - { Name: FunctionName, Value: !Ref Api }
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      Threshold: 1
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref Alerts]
+
+  MonitorLogs:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      RetentionInDays: 30
+  MonitorRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: { Service: lambda.amazonaws.com }
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: MonitorRuntime
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                Resource: !GetAtt MonitorLogs.Arn
+              - Effect: Allow
+                Action: [dynamodb:GetItem, dynamodb:Query, dynamodb:PutItem, dynamodb:DeleteItem, dynamodb:ConditionCheckItem]
+                Resource: !GetAtt Records.Arn
+                Condition:
+                  'Null': { 'dynamodb:LeadingKeys': 'false' }
+                  ForAllValues:StringEquals:
+                    dynamodb:LeadingKeys: [A, H, M]
+              - Effect: Allow
+                Action: sns:Publish
+                Resource: !Ref Alerts
+  Monitor:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: dist/monitor/
+      Timeout: 150
+      Role: !GetAtt MonitorRole.Arn
+      LoggingConfig:
+        LogGroup: !Ref MonitorLogs
+      EventInvokeConfig:
+        MaximumRetryAttempts: 0
+        MaximumEventAgeInSeconds: 1800
+      Events:
+        Hourly:
+          Type: Schedule
+          Properties:
+            Schedule: rate(1 hour)
+            State: !If [MonitoringEnabled, ENABLED, DISABLED]
+            RetryPolicy:
+              MaximumEventAgeInSeconds: 1800
+              MaximumRetryAttempts: 1
+  MonitorErrors:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: Watchtower monitor function reported an invocation error.
+      Namespace: AWS/Lambda
+      MetricName: Errors
+      Dimensions:
+        - { Name: FunctionName, Value: !Ref Monitor }
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      Threshold: 1
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref Alerts]
+
+  DeliveryLogs:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      RetentionInDays: 30
+  DeliveryRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: { Service: lambda.amazonaws.com }
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: DeliveryRuntime
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                Resource: !GetAtt DeliveryLogs.Arn
+              - Effect: Allow
+                Action: [dynamodb:GetItem]
+                Resource: !GetAtt Records.Arn
+                Condition:
+                  'Null': { 'dynamodb:LeadingKeys': 'false' }
+                  ForAllValues:StringEquals:
+                    dynamodb:LeadingKeys: [D]
+              - Effect: Allow
+                Action: [dynamodb:Query]
+                Resource: !GetAtt Records.Arn
+                Condition:
+                  'Null': { 'dynamodb:LeadingKeys': 'false' }
+                  ForAllValues:StringEquals:
+                    dynamodb:LeadingKeys: [U]
+              - Effect: Allow
+                Action: [dynamodb:PutItem]
+                Resource: !GetAtt Records.Arn
+                Condition:
+                  'Null': { 'dynamodb:LeadingKeys': 'false' }
+                  ForAllValues:StringEquals:
+                    dynamodb:LeadingKeys: [U, I, D]
+              - Effect: Allow
+                Action: ses:SendEmail
+                Resource: !Sub 'arn:${AWS::Partition}:ses:${AWS::Region}:${AWS::AccountId}:identity/${SenderEmail}'
+                Condition:
+                  StringEquals:
+                    ses:FromAddress: !Ref SenderEmail
+  Delivery:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: dist/delivery/
+      Timeout: 180
+      Role: !GetAtt DeliveryRole.Arn
+      LoggingConfig:
+        LogGroup: !Ref DeliveryLogs
+      EventInvokeConfig:
+        MaximumRetryAttempts: 0
+        MaximumEventAgeInSeconds: 1800
+      Events:
+        Hourly:
+          Type: Schedule
+          Properties:
+            Schedule: rate(1 hour)
+            State: !If [DeliveryEnabled, ENABLED, DISABLED]
+            RetryPolicy:
+              MaximumEventAgeInSeconds: 1800
+              MaximumRetryAttempts: 1
+  DeliveryErrors:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: Watchtower delivery function reported an invocation error.
+      Namespace: AWS/Lambda
+      MetricName: Errors
+      Dimensions:
+        - { Name: FunctionName, Value: !Ref Delivery }
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      Threshold: 1
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref Alerts]
+
+  BootstrapLogs:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      RetentionInDays: 30
+  BootstrapRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: { Service: lambda.amazonaws.com }
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: BootstrapRuntime
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                Resource: !GetAtt BootstrapLogs.Arn
+              - Effect: Allow
+                Action: [dynamodb:GetItem]
+                Resource: !GetAtt Records.Arn
+                Condition:
+                  'Null': { 'dynamodb:LeadingKeys': 'false' }
+                  ForAllValues:StringEquals:
+                    dynamodb:LeadingKeys: [D, U]
+              - Effect: Allow
+                Action: [dynamodb:PutItem]
+                Resource: !GetAtt Records.Arn
+                Condition:
+                  'Null': { 'dynamodb:LeadingKeys': 'false' }
+                  ForAllValues:StringEquals:
+                    dynamodb:LeadingKeys: [U, I, D]
+              - Effect: Allow
+                Action: [dynamodb:ConditionCheckItem]
+                Resource: !GetAtt Records.Arn
+                Condition:
+                  'Null': { 'dynamodb:LeadingKeys': 'false' }
+                  ForAllValues:StringEquals:
+                    dynamodb:LeadingKeys: [D]
+  Bootstrap:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: dist/bootstrap/
+      Timeout: 15
+      Role: !GetAtt BootstrapRole.Arn
+      LoggingConfig:
+        LogGroup: !Ref BootstrapLogs
+  BootstrapErrors:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: Watchtower bootstrap function reported an invocation error.
+      Namespace: AWS/Lambda
+      MetricName: Errors
+      Dimensions:
+        - { Name: FunctionName, Value: !Ref Bootstrap }
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      Threshold: 1
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref Alerts]
+
+
+Outputs:
+  AppUrl:
+    Value: !Sub 'https://${HttpApi}.execute-api.${AWS::Region}.${AWS::URLSuffix}'
+  BootstrapFunction:
+    Description: Use direct IAM-authorized invocation to initialize the owner once.
+    Value: !Ref Bootstrap
+  MonitorFunction:
+    Value: !Ref Monitor
+  DeliveryFunction:
+    Value: !Ref Delivery
+  TableName:
+    Value: !Ref Records
+  AlertTopicArn:
+    Description: No subscriptions are created automatically.
+    Value: !Ref Alerts
