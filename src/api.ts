@@ -5,6 +5,8 @@ import type { APIGatewayProxyEventV2, APIGatewayProxyStructuredResultV2 } from '
 import { z } from 'zod'
 import { account, session, users } from './identity.ts'
 import { check, get, list, page, put, write, type Row } from './store.ts'
+import { getMatches, reviewPage, type Snapshot } from './infoblox-store.ts'
+import { defang, type Entry, type Run } from '../web/model.ts'
 
 const review = z.object({id:z.string().min(1).max(128), revision:z.string().min(1).max(128)})
 const update = z.union([
@@ -22,6 +24,30 @@ function personalState(row: Row | undefined, revision: string) {
   }
 }
 
+// Enrichment belongs to a published snapshot, never to a persisted review revision.
+async function enrich(alerts: Entry[], snapshot?: Snapshot) {
+  if (!snapshot) return
+  const names = new Set(alerts.flatMap(a => a.indicators?.map(i => i.name) ?? []))
+  if (!names.size) return
+  const matches = await getMatches(snapshot, [...names])
+  for (const alert of alerts) {
+    for (const indicator of alert.indicators ?? []) {
+      const evidence = matches.get(indicator.name.toLowerCase().replaceAll('[.]', '.').replace(/\.$/, ''))
+      if (evidence?.length) indicator.infoblox = evidence
+    }
+  }
+}
+
+async function browse(params: URLSearchParams, snapshot?: Snapshot) {
+  if (!snapshot || params.get('snapshot') !== snapshot.id)
+    return fail('The source changed. Refresh Monitor history and try again.', 409)
+  const raw = params.get('offset') ?? '0'
+  if (!/^(0|[1-9]\d{0,5})$/.test(raw) || Number(raw) >= snapshot.count || Number(raw) % 25)
+    return fail('Invalid review page.',400)
+  const rows = await reviewPage(snapshot, Number(raw))
+  return Response.json({ rows: rows.map(r => ({...r, name:defang(r.name)})) })
+}
+
 async function feed(req: Request) {
   const live = await session(req)
   if (!live) return fail('Sign in to read findings.',401)
@@ -30,10 +56,17 @@ async function feed(req: Request) {
   // user or partition identifier supplied by the browser.
   const personal = user.selfRegistered ? 'P#' + user.email : undefined
   if (req.method === 'GET') {
-    const cursor = new URL(req.url).searchParams.get('cursor') || undefined
+    const params = new URL(req.url).searchParams
+    const cursor = params.get('cursor') || undefined
     if (cursor && !/^[a-zA-Z0-9_-]{1,128}$/.test(cursor)) return fail('Invalid cursor.',400)
-    const [findings, history, state] = await Promise.all([
-      page('A',cursor), cursor ? [] : list('H',50,true), cursor ? undefined : get('M','state')
+    const state = await get('M','state')
+    const snapshot: Snapshot | undefined = state?.infoblox
+    if (params.has('snapshot') || params.has('offset')) {
+      if (user.role === 'viewer') return fail('Only analysts and admins can review the dataset.',403)
+      return browse(params, snapshot)
+    }
+    const [findings, history] = await Promise.all([
+      page('A',cursor), cursor ? [] : list('H',50,true)
     ])
     const rows = findings.rows
     const states = personal && rows.length
@@ -43,10 +76,21 @@ async function feed(req: Request) {
     const alerts = rows.map(row => personal
       ? { ...row.entry, ...personalState(byFinding.get(row.sk), row.entry.revision) }
       : row.entry)
+    await enrich(alerts, snapshot)
+    // A collector transaction can land between reading the checkpoint and
+    // loading a page. Let the dashboard keep its last consistent result.
+    if ((await get('M','state'))?.rev !== state?.rev)
+      return fail('Monitoring data changed during refresh. Sync again.',409)
+    const runs = history.map(row => {
+      const run: Run = row.run
+      return {...run, sources:run.sources?.map(({digest, ...publicData}) => publicData)}
+    })
     return Response.json({
       role:user.role,owner:user.owner,personalReviews:!!personal,iocSender:user.role==='viewer'||personal?'':user.email,
       alerts,next:findings.next,
-      runs:history.map(row=>row.run),lastComplete:state?.lastComplete ?? null
+      runs, lastComplete:state?.lastComplete ?? null, generation:state?.rev,
+      importing:!!state?.pending,
+      snapshot:snapshot && {id:snapshot.id, count:snapshot.count}
     })
   }
   if (user.role==='viewer') return fail('Only analysts and admins can review findings.',403)

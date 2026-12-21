@@ -50,7 +50,7 @@ test('DynamoDB retention, partition scoping and sender isolation', () => {
   assert.equal(table.UpdateReplacePolicy, 'Retain')
   assert.ok(table.Properties.PointInTimeRecoverySpecification.PointInTimeRecoveryEnabled)
   assert.deepEqual(table.Properties.TimeToLiveSpecification, { AttributeName: 'ttl', Enabled: true })
-  const access: Record<string, string> = { Api: 'USIRDAHM', Monitor: 'AHM', Delivery: 'UID', Bootstrap: 'UID' }
+  const access: Record<string, string> = { Api: 'USIRDAHMB', Monitor: 'AHMB', Delivery: 'UID', Bootstrap: 'UID' }
   for (const f of functions) {
     const granted = new Set<string>()
     for (const s of statements(f)) {
@@ -69,6 +69,7 @@ test('DynamoDB retention, partition scoping and sender isolation', () => {
           }
           for (const key of s.Condition['ForAllValues:StringEquals']['dynamodb:LeadingKeys']) {
             granted.add(key)
+            if (f === 'Api' && key === 'B') assert.equal(action, 'dynamodb:GetItem')
             if (f === 'Api' && ['H', 'M', 'D'].includes(key)) {
               assert.match(action, /^dynamodb:(GetItem|Query|ConditionCheckItem)$/)
             }

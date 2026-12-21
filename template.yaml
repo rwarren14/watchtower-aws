@@ -161,6 +161,13 @@ Resources:
                   ForAllValues:StringEquals:
                     dynamodb:LeadingKeys: [U, S, I, R, D, A, H, M]
               - Effect: Allow
+                Action: [dynamodb:GetItem]
+                Resource: !GetAtt Records.Arn
+                Condition:
+                  'Null': { 'dynamodb:LeadingKeys': 'false' }
+                  ForAllValues:StringEquals:
+                    dynamodb:LeadingKeys: [B]
+              - Effect: Allow
                 Action: [dynamodb:GetItem, dynamodb:Query, dynamodb:PutItem]
                 Resource: !GetAtt Records.Arn
                 Condition:
@@ -242,7 +249,7 @@ Resources:
                 Condition:
                   'Null': { 'dynamodb:LeadingKeys': 'false' }
                   ForAllValues:StringEquals:
-                    dynamodb:LeadingKeys: [A, H, M]
+                    dynamodb:LeadingKeys: [A, H, M, B]
               - Effect: Allow
                 Action: sns:Publish
                 Resource: !Ref Alerts

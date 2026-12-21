@@ -1,7 +1,7 @@
 {
   "name": "watchtower-aws",
   "private": true,
-  "version": "1.1.0",
+  "version": "1.2.0",
   "type": "module",
   "engines": {
     "node": ">=24.13 <25"
@@ -12,6 +12,7 @@
     "build": "npm run typecheck && node scripts/build.mjs",
     "check": "npm test && npm run test:original && npm run build && node scripts/smoke.mjs",
     "dev": "npm run build && node scripts/local.mjs",
+    "demo": "npm run build && node scripts/local.mjs --demo",
     "test:original": "cd original-site && node --test tests/*.test.mjs"
   },
   "dependencies": {

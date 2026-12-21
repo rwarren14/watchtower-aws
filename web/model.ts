@@ -6,11 +6,28 @@ export type Finding={
  id:string; title:string; published:string; updatedOn?:string; observed?:string;
  category:'DNS exploitation'|'Malicious host'|'Shared service';
  cve?:string; kevAdded?:string; confidence:Conf; summary:string; evidence:string;
- indicators:{name:string;role:string;confidence:Conf;evidence:string}[];
+ indicators:{name:string;role:string;confidence:Conf;evidence:string;infoblox?:InfobloxEvidence[]}[];
  gap:string; checks:string[]; sources:{name:string;url:string}[]
 }
 export type Entry=Finding & {status:Review; saved:boolean; updated:number; revision:string; baseline:boolean}
 export type Lead={title:string;url:string;published:string}
-export type Run={id:string;checked:number;outcome:'Complete'|'Partial'|'Baseline';catalog:string;total:number;detail:string;count:number;leads?:Lead[]}
-export type Feed={role?:Role;owner?:boolean;personalReviews?:boolean;iocSender:string;alerts:Entry[];runs:Run[];lastComplete:number|null}
+export type Run={id:string;checked:number;outcome:'Complete'|'Partial'|'Baseline';catalog:string;total:number;detail:string;count:number;leads?:Lead[];sources?:SourceHealth[]}
+export type Feed={
+ snapshot?:{id:string;count:number}; generation?:string; importing?:boolean
+ role?:Role; owner?:boolean; personalReviews?:boolean; iocSender:string
+ alerts:Entry[]; runs:Run[]; lastComplete:number|null
+}
 export const defang=(s:string)=>s.replaceAll('.','[.]')
+
+export type SourceHealth = {
+ id:string; name:string
+ state:'ok'|'unchanged'|'failed'|'invalid'|'stale'|'incomplete'|'unknown'
+ attempted:number; success?:number; newest?:string; count:number
+ reason?:string; endpoint?:string; digest?:string
+}
+export type InfobloxEvidence = {classification:'malicious'|'suspicious';detected:string}
+export type InfobloxRow = {name:string;evidence:InfobloxEvidence[]}
+export const infobloxDataset = 'https://github.com/infobloxopen/threat-intelligence/blob/main/indicators/combined.csv'
+export const infobloxLicense = 'https://creativecommons.org/licenses/by/4.0/'
+export const infobloxCredit = 'Infoblox Threat Intel (' + infobloxDataset + '), CC BY 4.0 (' + infobloxLicense +
+ '). Watchtower selected, normalized, grouped and defanged domain records.'

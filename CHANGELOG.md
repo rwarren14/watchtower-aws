@@ -1,5 +1,15 @@
 # Watchtower changes
 
+## 1.2.0 — Host evidence and source health
+
+- **Exports** use one filtered snapshot across all pages. Download matching hosts as CSV or JSON, prepare an email draft, or explicitly choose full findings as JSON. Counts show when full reports include other hosts.
+- **Indicators** group exact hostnames and preserve each report's evidence, review state and bookmarks. Parent domains and subdomains remain distinct.
+- **Small screens** retain source labels and export formats. Long hostnames wrap and drawer controls remain reachable. Run `npm run demo` for populated synthetic data.
+- **Monitor history** tracks the status, freshness and successful read of each publisher. The monitor reports independent outages and recoveries and resumes staged imports across retries.
+- **Infoblox** provides attributed domain classifications and detection dates. Analysts and admins can inspect unmatched records separately. Matches alone never create findings.
+
+Use the [1.2.0 upgrade and rollback instructions](docs/operations.md#upgrade-to-120) to update the SAM template and functions together. Existing data remains in place. See [source and export details](docs/sources.md) for limits and attribution.
+
 ## 1.1.0 — Public Analyst registration
 
 - Visitors can create a username and password and sign in immediately. The server assigns Analyst access and rejects role requests. Admins can disable and restore self-registered accounts.
