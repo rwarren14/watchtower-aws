@@ -1,0 +1,48 @@
+.coverage {grid-column:1/-1;padding:24px;container-type:inline-size}
+.health > *, .run > * {min-width:0;overflow-wrap:anywhere}
+.coverage-title,.source-pager,.dataset,.source-review li {
+  display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px
+}
+.coverage-title {margin-bottom:14px}
+.coverage-title strong {color:var(--green);font-size:.9rem}
+.source-list,.source-review ul {list-style:none;padding:0;margin:0}
+.source-list li {
+  display:grid;grid-template-columns:minmax(190px,1fr) 2.55fr;gap:6px 20px;
+  align-items:center;padding:14px 0;border-top:1px solid var(--line);margin:0
+}
+.source-name {display:flex;align-items:center;gap:6px 10px;flex-wrap:wrap;font-size:.94rem}
+.source-name small,.dataset small {display:block;width:100%}
+.read-state {font-size:.8rem;background:#fff5d9;color:#82500e;border-radius:10px;padding:3px 9px;font-weight:500}
+.read-state.ok,.read-state.unchanged {background:#e3f4ed;color:#216047}
+.read-state.failed,.read-state.invalid {background:#ffebe4;color:#86341b}
+.read-issue {color:#854411;font-size:.87rem;grid-column:1/-1}
+.source-list dl {display:grid;grid-template-columns:1.4fr 1.4fr 1fr .65fr;margin:0;gap:9px}
+.source-list dt {font-size:.8rem;color:var(--mid)}
+.source-list dd {margin:2px 0 0;font-size:.88rem}
+.dataset {padding-top:16px;border-top:1px solid var(--line);font-size:.95rem}
+.dataset small {margin-top:5px}
+.dataset a {display:inline-flex;align-items:center;gap:5px;text-decoration:underline;text-underline-offset:3px}
+.dataset svg {height:15px;width:15px}
+.source-review li {padding:10px 0;border-top:1px solid var(--line);margin:0}
+.source-review span {display:block;font-size:.88rem}
+.source-pager {padding:12px 0 16px}
+.run-sources {margin-top:8px}
+.run-sources summary {cursor:pointer;color:var(--green);font-weight:550;padding:9px 0}
+.run-sources summary:focus-visible {outline:3px solid #4cb59b}
+.run-sources .source-list li {grid-template-columns:1fr}
+.run-sources .source-list dl {grid-template-columns:repeat(2,minmax(0,1fr))}
+@container (max-width:810px) {
+  .coverage .source-list li {grid-template-columns:1fr}
+  .coverage .source-list dl {grid-template-columns:repeat(2,minmax(0,1fr))}
+}
+@container (max-width:430px) {
+  .source-pager span {order:-1;width:100%}
+  .source-pager button {padding:9px}
+}
+@media(max-width:940px) {
+  .health .reference {grid-row:auto}
+}
+@media(max-width:740px) {
+  .coverage {padding:17px}
+  .dataset .secondary {white-space:normal;min-height:44px}
+}

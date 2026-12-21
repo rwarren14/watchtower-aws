@@ -1,6 +1,6 @@
 import { strict as assert } from 'node:assert'
 import test from 'node:test'
-import type { Finding } from '../web/model.ts'
+import type { Finding, SourceHealth } from '../web/model.ts'
 
 process.env.LOCAL_TEST = '1'
 const { monitor } = await import('../src/monitor.ts')
@@ -22,7 +22,7 @@ const report = {
 const reset = async () => {
   for (const pk of ['M', 'A', 'H']) {
     const rows = await list(pk)
-    if (rows.length) await write(rows.map(r => remove(pk, r.sk, r.rev)))
+    while (rows.length) await write(rows.splice(0,95).map(r => remove(pk, r.sk, r.rev)))
   }
 }
 
@@ -103,4 +103,97 @@ test('a publish failure leaves retryable notification data but no private IOC ev
   await monitor(retry)
   assert.equal((await list('H')).length, 2)
   assert.equal((await list('M')).length, 1)
+})
+
+test('old state upgrades, overlapping outages and recoveries are independent, metadata never reopens findings', async () => {
+  await reset()
+  const sent: {lost?:string[], recovered?:string[]}[] = []
+  const publish = async (note: (typeof sent)[number]) => { sent.push(note) }
+  await monitor({ checked:start, read:async()=>report, publish })
+  const old = (await get('A','a'))!
+  await write([put({...old, rev:'reviewed', entry:{...old.entry, status:'Reviewed', saved:true}}, old.rev)])
+  const run = async (n:number, missing:string[]) => {
+    const checked = start+n*hour
+    const sources: SourceHealth[] = ['Huntress','CISA KEV'].map(name=>({
+      id:name==='Huntress'?'huntress':'kev', name, attempted:checked, count:1,
+      state:missing.includes(name)?'failed':'unchanged', digest:'fixture digest'
+    }))
+    const row = { ...finding, indicators: finding.indicators.map(i => ({...i,
+      infoblox:[{classification:'suspicious' as const, detected:'2026-01-01'}]})) }
+    return monitor({checked, publish, read:async()=>({...report,findings:[row],sources,partial:!!missing.length})})
+  }
+  await run(1,['Huntress'])
+  await run(2,['Huntress','CISA KEV'])
+  await run(3,['Huntress','CISA KEV'])
+  await run(4,['CISA KEV'])
+  const restored = await run(5,[])
+  await run(6,[])
+  assert.equal(restored?.count,0)
+  assert.equal(restored?.sources?.[0].digest,undefined)
+  assert.equal((await get('M','state'))?.sources[0].digest,'fixture digest')
+  assert.equal((await get('A','a'))?.entry.status,'Reviewed')
+  assert.equal((await get('A','a'))?.entry.saved,true)
+  assert.deepEqual(sent.map(s=>s.lost || s.recovered),[['Huntress'],['CISA KEV'],['Huntress'],['CISA KEV']])
+  assert.doesNotMatch(JSON.stringify(sent), /fixture|indicator|example/)
+})
+
+test('an interrupted batch resumes from durable pages, even if the publisher has rotated', async () => {
+  await reset()
+  const notices: number[] = []
+  const publish = async (notice: {count:number}) => { notices.push(notice.count) }
+  await monitor({checked:start, read:async()=>report, publish})
+  const checked = start+hour
+  const items = Array.from({length:196},(_,n)=>({...finding,id:'report-'+n}))
+  const commit: typeof write = async ops => {
+    const ok = await write(ops)
+    if (ops.some(op=>op.kind==='put' && op.row.pk==='A')) throw Error('offline interruption')
+    return ok
+  }
+  await assert.rejects(monitor({checked,publish,commit,read:async()=>({...report,findings:items})}),/offline interruption/)
+  assert.equal((await list('A')).length,96)
+  assert.equal((await get('M','state'))?.lastComplete,start)
+  assert.equal(notices.length,0)
+  const result = await monitor({checked,publish,read:async()=>{throw Error('must resume before another read')}})
+  assert.equal(result?.count,196)
+  assert.equal(result?.outcome,'Complete')
+  assert.equal((await list('A')).length,197)
+  assert.equal((await list('M')).length,1)
+  assert.equal((await get('M','state'))?.lastComplete,checked)
+  assert.equal(await monitor({checked,publish}),undefined)
+  assert.deepEqual(notices,[196])
+})
+
+test('byte budget splits a large initial import and keeps it silent', async () => {
+  await reset()
+  const items = Array.from({length:12},(_,n)=>({...finding,id:'report-'+n, summary:'x'.repeat(260_000)}))
+  const baseline = await monitor({checked:start, read:async()=>({...report,findings:items}), publish:async()=>assert.fail(),
+    commit:async ops=>{
+      assert.ok(Buffer.byteLength(JSON.stringify(ops))<=3_000_000)
+      return write(ops)
+    }})
+  assert.equal(baseline?.outcome,'Baseline')
+  assert.equal(baseline?.count,12)
+  assert.equal((await list('A')).length,12)
+})
+
+test('last staging page and pending cursor commit together before any input can rotate', async () => {
+  await reset()
+  const notices: number[] = []
+  const publish = async (notice: {count:number}) => { notices.push(notice.count) }
+  await monitor({checked:start, read:async()=>report, publish})
+  const checked = start+hour
+  const items = Array.from({length:96},(_,n)=>({...finding,id:'staged-'+n}))
+  const commit: typeof write = async ops => {
+    const ok = await write(ops)
+    if (ops.some(op=>op.kind==='put' && op.row.sk.startsWith('work#'))) throw Error('lost staging acknowledgement')
+    return ok
+  }
+  await assert.rejects(monitor({checked,publish,commit,read:async()=>({...report,findings:items})}),/lost staging acknowledgement/)
+  assert.equal((await get('M','state'))?.pending?.cursor,0)
+  assert.equal((await list('A')).length,1)
+  const run = await monitor({checked,publish,read:async()=>({...report,findings:[]})})
+  assert.equal(run?.count,96)
+  assert.equal((await list('A')).length,97)
+  assert.equal((await list('M')).length,1)
+  assert.deepEqual(notices,[96])
 })

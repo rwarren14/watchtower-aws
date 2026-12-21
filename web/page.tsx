@@ -1,10 +1,12 @@
-import {useEffect,useId,useState,useRef,type FormEvent} from 'react'
+import {useEffect,useMemo,useId,useState,useRef,type FormEvent} from 'react'
 import {Bookmark,BookmarkCheck,Check,ChevronDown,ChevronRight,CircleAlert,CircleCheck,Clock3,Copy,Download,ExternalLink,Eye,EyeOff,Globe2,KeyRound,Layers,LockKeyhole,LogOut,Mail,Radio,RefreshCw,Search,ShieldCheck,X,ScanLine,Inbox,History,Database,BookOpen,SignalHigh,SignalMedium,UserRound,UsersRound} from 'lucide-react'
-import {defang,type Entry,type Feed,type Role,type Stage,type Lead,type Conf,type Review} from './model'
+import {defang,infobloxDataset,infobloxLicense,type InfobloxEvidence,type Entry,type Feed,type Role,type Stage,type Lead,type Conf,type Review} from './model'
 
 import {makeMail, type Mail as MailReport} from './ioc-mail'
 import {Users} from './Users'
-import {EmailList} from './EmailList'
+import {download,EmailList} from './EmailList'
+import {SourceHealth,RunHealth} from './SourceHealth'
+import {snapshot,hostKey,hostRows,findingRows,type Snapshot,type HostGroup} from './results'
 
 class RequestError extends Error {
  status:number
@@ -184,13 +186,13 @@ function Drawer({title,onClose,children,small=false}:{title:string;onClose:()=>v
 }
 function Detail({item:a,update,close,error,canReview}:{item:Entry;canReview:boolean;update:(a:Entry,v:object)=>Promise<void>;close:()=>void;error:string}){
  return <Drawer title="Finding details" onClose={close}><div className="reader">
- <div className="row"><span className="sourceTag">{a.kevAdded?'CISA KEV':'Research'}</span><span className="sub">{a.category}</span>{canReview&&<button className={'icon push '+(a.saved?'active':'')} onClick={()=>update(a,{saved:!a.saved})} aria-label={a.saved?'Remove bookmark':'Save finding'}>{a.saved?<BookmarkCheck/>:<Bookmark/>}</button>}</div>
+ <div className="row"><span className="sourceTag">{a.kevAdded?'CISA KEV':'Research'}</span><span className="sub">{a.category}</span>{canReview&&<button className={'icon push '+(a.saved?'active':'')} onClick={()=>update(a,{saved:!a.saved})} aria-label={(a.saved?'Remove bookmark for ':'Save finding ')+a.title}>{a.saved?<BookmarkCheck/>:<Bookmark/>}</button>}</div>
  <h2>{a.title}</h2><div className="meta"><span>{a.sources[0].name}</span><span>Published {prettyDate(a.published)}</span>{a.updatedOn&&<span>Updated {prettyDate(a.updatedOn)}</span>}</div>
  {a.cve&&<p className="meta"><strong>{a.cve}</strong> {a.kevAdded?'Added to KEV '+prettyDate(a.kevAdded):'Research reference'}</p>}
  <p>{a.summary}</p>{a.observed&&<p className="sub">Observed · {a.observed}</p>}
  <div className="evidence"><Confidence value={a.confidence}/><span>{a.evidence}</span></div>
  <h3>Indicators <span>{a.indicators.length}</span></h3>
- {a.indicators.length?a.indicators.map(i=><div className="ioc" key={i.name}><div className="row"><code>{defang(i.name)}</code><CopyButton value={defang(i.name)} label="Copy defanged hostname"/></div><div className="row"><Confidence value={i.confidence}/><b>{i.role}</b></div><p>{i.evidence}</p></div>):<p>No specific hostname was attributed to this exploit.</p>}
+ {a.indicators.length?a.indicators.map(i=><div className="ioc" key={i.name}><div className="row"><code>{defang(hostKey(i.name))}</code><CopyButton value={defang(hostKey(i.name))} label={'Copy defanged hostname '+defang(hostKey(i.name))}/></div><div className="row"><Confidence value={i.confidence}/><b>{i.role}</b></div><p>{i.evidence}</p>{i.infoblox&&<InfobloxNotes values={i.infoblox}/>}</div>):<p>No specific hostname was attributed to this exploit.</p>}
  <p className="sub">Confidence reflects the reported activity. Verify current use before taking action.</p>
  <div className="gap"><h3><ScanLine/>Potential protective DNS gap</h3>{a.gap}</div>
  <h3>Recommended checks</h3><ol>{a.checks.map(c=><li key={c}>{c}</li>)}</ol>
@@ -198,11 +200,95 @@ function Detail({item:a,update,close,error,canReview}:{item:Entry;canReview:bool
  <p className="sub">Public reporting only. A DNS query alone cannot establish a successful connection or compromise.</p>
  </div>{canReview&&<div className="drawerBottom"><ErrorBox text={error}/><div className="row"><Select label="Review status" items={states} value={a.status} change={status=>update(a,{status})}/><button className="primary push" onClick={async()=>{await update(a,{status:a.status==='Reviewed'?'New':'Reviewed'})}}><CircleCheck/>{a.status==='Reviewed'?'Reopen':'Mark reviewed'}</button></div></div>}</Drawer>
 }
-function changeFile(items:Entry[]){
- const blob=new Blob([JSON.stringify(items.map(f=>({...f,indicators:f.indicators.map(i=>({...i,name:defang(i.name)})),updated:new Date(f.updated).toISOString()})),null,2)],{type:'application/json'})
- const url=URL.createObjectURL(blob),a=document.createElement('a')
- a.href=url;a.download='watchtower-'+new Date().toISOString().split('T')[0]+'.json';a.click()
- setTimeout(()=>URL.revokeObjectURL(url),500)
+function InfobloxNotes({values}:{values:InfobloxEvidence[]}) {
+ if (!values.length) return null
+ const entries = new Set(values.map(v => v.classification + ' · ' + prettyDate(v.detected.slice(0,10))))
+ return <div className="infobloxNotes">
+  <b>Infoblox classification</b>
+  {[...entries].map(text => <div key={text}>{text}</div>)}
+  <small>Publisher detection dates. A match alone does not establish role or current control.</small>
+  <small>Selected, normalized, grouped and defanged from{' '}
+   <a href={infobloxDataset} target="_blank" rel="noopener noreferrer">Infoblox Threat Intel</a>
+   {' '}(<a href={infobloxLicense} target="_blank" rel="noopener noreferrer">CC BY 4.0</a>).
+  </small>
+ </div>
+}
+
+function HostRow({group,select}:{group:HostGroup;select:(id:string)=>void}) {
+ const [open,show] = useState(false)
+ const panelId = useId()
+ const name = defang(group.name)
+ const reports = new Set(group.evidence.map(({a})=>a.id))
+ const roles = new Set(group.evidence.map(({i})=>i.role))
+ const sources = new Set(group.evidence.flatMap(({a})=>a.sources.map(s=>s.name)))
+ const extra = group.evidence.flatMap(({i})=>i.infoblox || [])
+ if (extra.length) sources.add('Infoblox')
+ const dates = [...group.evidence.map(({a})=>a.updatedOn||a.published), ...extra.map(v=>v.detected.slice(0,10))]
+ const latest = dates.reduce((last, d)=>d>last ? d : last, '')
+ const reportCount = reports.size + (reports.size===1?' report':' reports')
+ return <div className="group">
+  <div className="record hostrow">
+   <div className="row hostName">
+    <button type="button" className="textbtn" aria-expanded={open} aria-controls={panelId}
+     onClick={()=>show(!open)}>
+     {open?<ChevronDown/>:<ChevronRight/>}
+     <span><code>{name}</code><small>{reportCount}</small></span>
+    </button>
+    <CopyButton value={name} label={'Copy defanged hostname '+ name}/>
+   </div>
+   <div><span className="compactLabel">Role · </span>{[...roles].join(' · ')}</div>
+   <div className="publisher"><span className="compactLabel">Source · </span>{[...sources].join(' · ')}</div>
+   <div className="hostDate"><span className="compactLabel">Latest evidence · </span>{prettyDate(latest)}</div>
+  </div>
+  <div id={panelId} className="hostEvidence" hidden={!open}>
+   {open && <>
+    {group.evidence.map(({a,i},idx) => <div className="support" key={a.id+'-'+idx}>
+     <button type="button" className="textbtn" onClick={()=>select(a.id)}><b>{a.title}</b><ChevronRight/></button>
+     <div className="meta">{a.sources.map(s=>s.name).join(' · ')} · {prettyDate(a.updatedOn||a.published)}</div>
+     <div className="row"><Confidence value={i.confidence}/><span>{i.role}</span><Status status={a.status}/></div>
+     <p>{i.evidence}</p>
+    </div>)}
+    <InfobloxNotes values={extra}/>
+   </>}
+  </div>
+ </div>
+}
+
+function ExportOptions({data,close,email}:{data:Snapshot;close:()=>void;email:(mail:MailReport)=>void}) {
+ const hosts = data.groups.length
+ const reports = data.findings.length
+ const fullCount = new Set(data.findings.flatMap(a=>a.indicators.map(i=>hostKey(i.name)))).size
+ function json(scope:'hosts'|'findings') {
+  const rows = scope==='hosts' ? hostRows(data) : findingRows(data)
+  const file = new Blob([JSON.stringify(rows,null,2)], {type:'application/json'})
+  download(file, 'watchtower-'+scope+'-'+new Date().toISOString().slice(0,10)+'.json')
+ }
+ return <Drawer title="Export results" onClose={close}>
+  <div className="reader exportOptions">
+   <div className="emailScope"><Download/><div>
+    <b>{hosts} matching {hosts===1?'host':'hosts'} · {reports} {reports===1?'finding':'findings'}</b>
+    <small>Snapshot of all filtered pages when you opened this panel.</small>
+   </div></div>
+   <section>
+    <h2>Matching hosts</h2>
+    <p>{hosts?'One row per defanged hostname, with its matching evidence.':'No matching hostnames to export.'}</p>
+    <div className="exportActions">
+     <button className="primary" disabled={!hosts} onClick={()=>{
+      const report=makeMail(data)
+      download(new Blob([report.csv], {type:'text/csv;charset=utf-8'}),report.filename)
+     }}><Download/>Download CSV</button>
+     <button className="secondary" disabled={!hosts} onClick={()=>json('hosts')}><Download/>Hosts JSON</button>
+     <button className="secondary" disabled={!hosts} onClick={()=>email(makeMail(data))}><Mail/>Email IOCs</button>
+    </div>
+   </section>
+   <section>
+    <h2>Complete findings</h2>
+    <p>{reports} {reports===1?'report':'reports'} with {fullCount} unique {fullCount===1?'host':'hosts'}.
+     {' '}Includes every host in each report, even those outside your filters. Findings without hosts are also included.</p>
+    <button className="secondary" disabled={!reports} onClick={()=>json('findings')}><Download/>Complete findings JSON</button>
+   </section>
+  </div>
+ </Drawer>
 }
 // Research leads may only link to known original publishers. No script
 // fetches links from a feed or turns a reported host into a clickable URL.
@@ -244,6 +330,7 @@ function Health({data}:{data:Feed}){
    <b>Public sources only</b>
    <p>Hourly checks look for DNS-related entries in CISA KEV and screen selected research feeds. Coverage varies by source. Watchtower has no access to agency logs and cannot change DNS policy.</p>
   </div></div>
+  <SourceHealth data={data}/>
   <div className="panel history">
    <h2>Check history</h2>
    {!data.runs.length&&<p>The first scheduled check will appear here with source coverage and any collection errors.</p>}
@@ -252,6 +339,7 @@ function Health({data}:{data:Feed}){
     <div>
      <b className={r.outcome==='Partial'?'amber':''}>{r.outcome}</b>
      <p>{r.detail}</p>
+     <RunHealth run={r}/>
      {r.total>0&&<span className="sub">KEV {r.catalog} · {r.total.toLocaleString('en-US')} entries</span>}
      {!!r.leads?.length&&<Leads leads={r.leads}/>}
     </div>
@@ -275,6 +363,7 @@ const nav=['Threat inbox','Indicators','Saved','Monitor history','Users']
 const icons=[Inbox,Globe2,Bookmark,History,UsersRound]
 function Dashboard({username,logout}:{username:string;logout:()=>Promise<void>}){
  const [data,set]=useState<Feed>({iocSender:'',alerts:[],runs:[],lastComplete:null}),[loading,load]=useState(true),[error,err]=useState(''),[selected,select]=useState(''),[section,go]=useState(0),[menu,open]=useState(false),[change,show]=useState(false),[query,search]=useState(''),[status,state]=useState('All statuses'),[confidence,conf]=useState('All confidence'),[source,filter]=useState('All sources'),[limit,more]=useState(25),[toast,say]=useState('')
+ const [exporting,setExporting]=useState<Snapshot|null>(null)
  const [mail,setMail]=useState<MailReport|null>(null)
  const input=useRef<HTMLInputElement>(null),latest=useRef(0)
  function reset(){search('');state('All statuses');conf('All confidence');filter('All sources');more(25)}
@@ -286,6 +375,8 @@ function Dashboard({username,logout}:{username:string;logout:()=>Promise<void>})
    let cursor=result.next
    while(cursor){
     const batch:Feed & {next?:string}=await api('feed?cursor='+encodeURIComponent(cursor))
+    if(result.generation!==batch.generation || result.snapshot?.id!==batch.snapshot?.id)
+      throw Error('Monitoring data changed during refresh. Sync again.')
     if(cursor===batch.next)throw Error('Feed pagination failed. Refresh to retry.')
     result.alerts.push(...batch.alerts)
     cursor=batch.next
@@ -316,38 +407,56 @@ function Dashboard({username,logout}:{username:string;logout:()=>Promise<void>})
  const items=data.alerts
  const active=items.find(x=>x.id===selected),last=data.runs[0]
  const lag=last&&Date.now()-last.checked>2.5*3600000
- const term=query.trim().toLowerCase().replaceAll('[.]','.')
- const matches=(a:Entry)=>[a.title,a.category,a.cve,a.summary,...a.sources.map(s=>s.name)].join(' ').toLowerCase().includes(term)
- const results=items.filter(a=>(section!==2||a.saved)&&(section!==1||a.indicators.length)&&(status==='All statuses'||status===a.status)&&(confidence==='All confidence'||section===1||a.confidence===confidence)&&(source==='All sources'||(source==='CISA KEV'?!!a.kevAdded:!a.kevAdded))&&(matches(a)||a.indicators.some(i=>(i.name+' '+i.role).toLowerCase().includes(term))))
- const hosts=results.flatMap(a=>a.indicators.filter(i=>(confidence==='All confidence'||i.confidence===confidence)&&(matches(a)||(i.name+' '+i.role).toLowerCase().includes(term))).map(i=>({a,i})))
+ const degraded=last?.sources?.filter(s=>!['ok','unchanged'].includes(s.state))||[]
+ const filtered=useMemo(()=>snapshot(items,{query,source,confidence,status,savedOnly:section===2,hostsOnly:section===1}),
+  [items,query,source,confidence,status,section])
+ const {findings:results,groups:hosts}=filtered
  const count=section===1?hosts.length:results.length
- const exportRows=section===1?results.map(a=>({...a,indicators:hosts.filter(h=>h.a.id===a.id).map(h=>h.i)})).filter(a=>a.indicators.length):results
+ const publishers=useMemo(()=>[...new Set(items.filter(a=>!a.kevAdded).flatMap(a=>a.sources.map(s=>s.name)))].sort(),[items])
  const review=items.filter(a=>a.status==='New').length
  const metrics=[
   {label:'New findings',num:review,icon:Inbox,action:()=>{tab(0);state('New')}},
   {label:'High confidence',num:items.filter(a=>a.confidence==='High').length,icon:ShieldCheck,action:()=>{tab(0);conf('High')}},
   {label:'KEV-linked',num:items.filter(a=>a.kevAdded).length,icon:Layers,action:()=>{tab(0);filter('CISA KEV')}},
-  {label:'Unique hosts',num:new Set(items.flatMap(a=>a.indicators.map(i=>i.name))).size,icon:Globe2,action:()=>tab(1)}
+  {label:'Unique hosts',num:hosts.length,icon:Globe2,action:()=>{go(1);more(25)}}
  ]
  return <div className="dashboard" onClick={()=>menu&&open(false)}>
- <header><div className="wrap top"><Brand/><nav>{nav.slice(0,admin?5:4).map((n,j)=>{const Icon=icons[j];return <button className={section===j?'chosen':''} key={n} onClick={()=>tab(j)}><Icon/>{n}</button>})}</nav>
+ <header><div className="wrap top"><Brand/><nav>{nav.slice(0,admin?5:4).map((n,j)=>{const Icon=icons[j];return <button className={section===j?'chosen':''} aria-current={section===j?'page':undefined} key={n} onClick={()=>tab(j)}><Icon/>{n}</button>})}</nav>
  <div className="account"><button className="avatar" aria-label="Account menu" aria-expanded={menu} onClick={e=>{e.stopPropagation();open(!menu)}}><span>{initials.length>1?initials.slice(0,2):username.slice(0,2).toUpperCase()}</span><ChevronDown/></button>
  {menu&&<div className="dropdown"><b>{username}{data.role&&<span className="role-label">{data.owner?'Owner':data.role}{data.personalReviews?' · Personal reviews':''}</span>}</b>{admin&&<button onClick={()=>tab(4)}><UsersRound/>Users</button>}<button onClick={()=>{err('');show(true)}}><KeyRound/>Change password</button><button onClick={()=>logout().catch(e=>err(message(e)))}><LogOut/>Sign out</button></div>}</div></div></header>
  <main className="wrap content">{section===4&&admin?<Users/>:<><div className="intro"><div><h1>{nav[section]}</h1><button className="syncDetail" onClick={()=>tab(3)}><i className={!last||lag||last.outcome==='Partial'?'amberDot':''}/>{!last?loading?'Syncing…':'Awaiting first check':(lag?'Check overdue':last.outcome==='Partial'?'Partial check':last.outcome==='Baseline'?'Baseline added':'Last checked')+' · '+time(last.checked)}</button></div>
- <div className="tools"><button className="secondary" title="Sync with saved checks" onClick={()=>refresh(true)} disabled={loading}><RefreshCw className={loading?'spin':''}/>Sync</button>{canReview&&section!==3&&<button className="secondary emailButton" disabled={loading||!hosts.length} onClick={()=>setMail(makeMail(hosts))}><Mail/>Email IOCs</button>}{canReview&&section!==3&&<button disabled={!count} className="primary" onClick={()=>changeFile(exportRows)}><Download/>Export <span>JSON</span></button>}</div></div>
+ <div className="tools">
+  <button className="secondary" title="Sync with saved checks" onClick={()=>refresh(true)} disabled={loading}><RefreshCw className={loading?'spin':''}/>Sync</button>
+  {canReview&&section!==3&&<button disabled={loading||!count||data.importing} className="primary" aria-haspopup="dialog" onClick={()=>setExporting(filtered)}><Download/>Export CSV / JSON</button>}
+ </div></div>
  <ErrorBox text={error}/>
- {(lag||last?.outcome==='Partial')&&<div className="warn"><CircleAlert/>{lag?'No recent check recorded. Check monitoring history before relying on these results.':last.detail} {data.lastComplete?'Last full check '+time(data.lastComplete):''}</div>}
+ {data.importing&&<div className="warn" role="status"><CircleAlert/>
+  Finding import in progress. Results may be incomplete. Exports will resume after the next successful sync.
+ </div>}
+ {(lag||last?.outcome==='Partial'||!!degraded.length)&&<div className="warn" role="status"><CircleAlert/>
+  <div>{lag&&'No recent check recorded. '}
+   {degraded.length?'Coverage affected · '+degraded.map(s=>s.name+' ('+s.state+')').join(', ')+'. ':last?.outcome==='Partial'?last.detail+' ':''}
+   {data.lastComplete?'Last full check '+time(data.lastComplete)+'. ':''}
+   {section!==3&&<button className="link" onClick={()=>tab(3)}>View monitor history</button>}
+  </div>
+ </div>}
  {section===3?<Health data={data}/>:<>
  {section===0&&<div className="metrics panel">{metrics.map(m=><button onClick={m.action} key={m.label}><span className="micon"><m.icon/></span><span><span>{m.label}</span><strong>{m.num}</strong></span></button>)}</div>}
  <div className="panel list">
  <div className="toolbar"><label className="search"><Search/><input ref={input} value={query} placeholder="Search threats, hosts, CVEs" aria-label="Search findings" onChange={e=>search(e.target.value)}/>{query?<button className="icon" aria-label="Clear search" onClick={()=>search('')}><X/></button>:<kbd>/</kbd>}</label>
- <div className="filters"><Select label="Filter by source" items={['All sources','CISA KEV','Research']} value={source} change={filter}/><Select label="Confidence filter" items={['All confidence','High','Moderate']} value={confidence} change={conf}/><Select label="Filter by review status" items={['All statuses',...states]} value={status} change={state}/></div></div>
- {section===1?<div className="hostList"><div className="tableHead hostrow"><span>Defanged hostname</span><span>Reported role</span><span>Source</span><span>Confidence</span><span/></div>{hosts.slice(0,limit).map(({a,i})=><div className="hostrow record" key={a.id+i.name}><div className="row"><button className="textbtn" onClick={()=>select(a.id)}><code>{defang(i.name)}</code></button><CopyButton value={defang(i.name)}/></div><button className="textbtn" onClick={()=>select(a.id)}>{i.role}</button><span className="sub">{a.sources[0].name}</span><Confidence value={i.confidence}/><button className="icon" onClick={()=>select(a.id)} aria-label="Show evidence"><ChevronRight/></button></div>)}</div>:
+ <div className="filters"><Select label="Filter by source" items={['All sources','CISA KEV','Research',...publishers,'Infoblox']} value={source} change={filter}/><Select label="Confidence filter" items={['All confidence','High','Moderate']} value={confidence} change={conf}/><Select label="Filter by review status" items={['All statuses',...states]} value={status} change={state}/></div></div>
+ {section===1?<div className="hostList">
+  <div className="tableHead hostrow"><span>Defanged hostname</span><span>Reported roles</span><span>Publishers</span><span>Latest evidence</span></div>
+  {hosts.slice(0,limit).map(group=><HostRow key={group.name} group={group} select={select}/>)}
+ </div>:
  <div><div className="tableHead finding"><span>Finding</span><span>Source</span><span>Confidence</span><span>Status</span><span>Report date</span><span/></div>
  {results.slice(0,limit).map(a=>{const Icon=a.category==='DNS exploitation'?Radio:a.category==='Shared service'?Layers:Globe2
- return <div className="record finding" key={a.id}><button className="textbtn subject" onClick={()=>select(a.id)}><span className="subjectIcon"><Icon/></span><span><b>{a.title}</b><span className="sub">{a.cve&&<em>{a.cve}</em>}{a.indicators.length? a.indicators.length+' '+(a.indicators.length===1?'host':'hosts'):'DNS exploitation'}{a.baseline?' · Baseline':''}</span></span></button>
+ const matched=filtered.matchCounts.get(a.id) || 0
+ const hostCount=matched<a.indicators.length ? matched+' of '+a.indicators.length+' hosts' :
+  matched ? matched+(matched===1?' host':' hosts') : 'DNS exploitation'
+ return <div className="record finding" key={a.id}><button className="textbtn subject" onClick={()=>select(a.id)}><span className="subjectIcon"><Icon/></span><span><b>{a.title}</b><span className="sub">{a.cve&&<em>{a.cve}</em>}{hostCount}{a.baseline?' · Baseline':''}</span></span></button>
  <div className="publisher">{a.sources[0].name}{a.kevAdded&&<small>KEV</small>}</div><Confidence value={a.confidence}/><Status status={a.status}/><span className="date">{prettyDate(a.updatedOn||a.published)}</span>
- <div className="row actions">{canReview&&<button className={'icon '+(a.saved?'active':'')} aria-label={a.saved?'Remove bookmark':'Save finding'} onClick={()=>update(a,{saved:!a.saved})}>{a.saved?<BookmarkCheck/>:<Bookmark/>}</button>}<button className="icon" onClick={()=>select(a.id)} aria-label="Open finding"><ChevronRight/></button></div></div>})}</div>}
+ <div className="row actions">{canReview&&<button className={'icon '+(a.saved?'active':'')} aria-label={(a.saved?'Remove bookmark for ':'Save finding ')+a.title} onClick={()=>update(a,{saved:!a.saved})}>{a.saved?<BookmarkCheck/>:<Bookmark/>}</button>}<button className="icon" onClick={()=>select(a.id)} aria-label={'Open finding '+a.title}><ChevronRight/></button></div></div>})}</div>}
  {!count&&<div className="empty" role="status"><Inbox/>
   {loading?<h3>Syncing…</h3>
    :error?<h3>Couldn’t refresh results</h3>
@@ -357,9 +466,10 @@ function Dashboard({username,logout}:{username:string;logout:()=>Promise<void>})
    :section===1&&!items.some(x=>x.indicators.length)?<><h3>No exact hosts reported yet</h3><p>A finding can describe DNS exploitation without naming a host.</p></>
    :<><h3>No matching findings</h3><button className="link" onClick={reset}>Clear filters</button></>}
  </div>}
- <div className="listFoot"><span>{Math.min(count,limit)} of {count} {section===1?(count===1?'indicator':'indicators'):(count===1?'finding':'findings')}</span>{limit<count&&<button className="link" onClick={()=>more(limit+25)}>Show more</button>}<button className="link" onClick={reset}>Reset filters</button></div></div>
+ <div className="listFoot"><span>{Math.min(count,limit)} of {count} {section===1?(count===1?'unique host':'unique hosts'):(count===1?'finding':'findings')}</span>{limit<count&&<button className="link" onClick={()=>more(limit+25)}>Show more</button>}<button className="link" onClick={reset}>Reset filters</button></div></div>
  <div className="foot"><ShieldCheck/>Public reporting only. Review before changing policy.</div></>}</>}</main>
  {toast&&<div className="toast" role="status"><Check/>{toast}</div>}
+ {canReview&&exporting&&<ExportOptions data={exporting} close={()=>setExporting(null)} email={draft=>{setExporting(null);setMail(draft)}}/>}
  {canReview&&mail&&<Drawer title="Email IOCs" onClose={()=>setMail(null)}><EmailList report={mail} from={data.iocSender}/></Drawer>}
  {active&&<Detail canReview={canReview} item={active} update={update} error={error} close={()=>select('')}/>}
  {change&&<Drawer title="Change password" small onClose={()=>show(false)}><form className="reader" onSubmit={async e=>{e.preventDefault();try{const form=Object.fromEntries(new FormData(e.currentTarget));if(form.password!==form.confirm)throw Error('Passwords do not match.');await api('account',{action:'change',...form});show(false);err('');say('Password changed')}catch(e){err(message(e))}}}><NewPassword current/><ErrorBox text={error}/><button className="primary big">Update password</button></form></Drawer>}

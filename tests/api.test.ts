@@ -5,6 +5,8 @@ import type { APIGatewayProxyEventV2 } from 'aws-lambda'
 import { handler } from '../src/api.ts'
 import { bootstrap, deliver } from '../src/identity.ts'
 import { put, write, get } from '../src/store.ts'
+import { stageSnapshot } from '../src/infoblox-store.ts'
+import { parseInfoblox } from '../src/infoblox.ts'
 
 const origin = 'https://app.example.test'
 Object.assign(process.env, {
@@ -38,6 +40,7 @@ test('HTTP API cookies, role restrictions, pagination, conditional review and lo
   let url=''
   await deliver(async (_,link)=>{url=link})
   const viewer=await enroll(url)
+  assert.equal((await invoke('/api/feed?snapshot=sample&offset=0',viewer)).statusCode,403)
   assert.equal((await invoke('/api/users',viewer)).statusCode,403)
   const seed=(id:string)=>put({pk:'A',sk:id,rev:'v1',entry:{id,revision:'one',saved:false,status:'New'}},null)
   assert.ok(await write(Array.from({length:100},(_,i)=>seed('a'+String(i).padStart(3,'0')))))
@@ -106,4 +109,54 @@ test('self-registered Analysts have independent review state on each feed page a
   assert.equal((await invoke('/api/feed',one,{id,revision:'r2',saved:false})).statusCode,200)
   assert.deepEqual(await read(one),{id,revision:'r2',status:'New',saved:false})
   assert.equal((await get('A',id))?.rev,'t2')
+})
+
+test('an active snapshot enriches exact matches only, preserves legacy history and bounds analyst review', async t => {
+  process.env.ALLOW_PUBLIC_SIGNUP='true'
+  t.after(()=>{delete process.env.ALLOW_PUBLIC_SIGNUP})
+  const login=await invoke('/api/account',undefined,{
+    action:'register',username:'sample_analyst',password:randomBytes(18).toString('hex')
+  })
+  const cookie=login.cookies![0].split(';')[0]
+  const checked=Date.parse('2026-05-08T00:00:00Z')
+  const csv=['type,indicator,classification,detected_date','domain,alpha.test,suspicious,2026-05-07',
+    ...Array.from({length:26},(_,i)=>'domain,other-'+i+'.test,malicious,2026-05-06')].join('\n')
+  const {id,rows,newest}=parseInfoblox(csv,checked)
+  await stageSnapshot(id,rows,checked)
+  const entry={id:'a-legacy',revision:'report-v1',status:'Reviewed',saved:true,
+    indicators:[{name:'ALPHA[.]test.'},{name:'sub.alpha.test'}]}
+  const run={id:'legacy',outcome:'Complete',checked}
+  assert.ok(await write([
+    put({pk:'A',sk:entry.id,rev:'a',entry},null),
+    put({pk:'H',sk:'old',rev:'h',run},null),
+    put({pk:'M',sk:'state',rev:'m',infoblox:{id,count:rows.length,newest,etag:'internal-tag'}},null)
+  ]))
+  const res=await invoke('/api/feed',cookie)
+  const page=JSON.parse(res.body!)
+  assert.deepEqual(page.runs,[run])
+  assert.deepEqual(page.snapshot,{id,count:27})
+  assert.doesNotMatch(res.body!,/internal-tag|other-0|mask/)
+  const alert=page.alerts.find((a:{id:string})=>a.id===entry.id)
+  assert.equal(alert.status,'New')
+  assert.equal(alert.saved,false)
+  assert.deepEqual(alert.indicators[0].infoblox,[{detected:'2026-05-07',classification:'suspicious'}])
+  assert.equal(alert.indicators[1].infoblox,undefined)
+  assert.deepEqual((await get('A',entry.id))?.entry,entry)
+  const url='/api/feed?snapshot='+id+'&offset='
+  assert.equal((await invoke(url+'0')).statusCode,401)
+  assert.equal((await invoke('/api/feed?snapshot=outdated',cookie)).statusCode,409)
+  for (const start of ['-1','0.5','13','50','999999999']) {
+    assert.equal((await invoke(url+start,cookie)).statusCode,400)
+  }
+  const first=JSON.parse((await invoke(url+'0',cookie)).body!)
+  assert.equal(first.rows.length,25)
+  assert.equal(first.rows[0].name,'alpha[.]test')
+  assert.equal(JSON.parse((await invoke(url+'25',cookie)).body!).rows.length,2)
+  assert.equal(page.generation,'m')
+  assert.equal(page.importing,false)
+  const state=(await get('M','state'))!
+  assert.ok(await write([put({...state,rev:'pending',pending:{prefix:'internal-prefix',cursor:1}},state.rev)]))
+  const importing=await invoke('/api/feed',cookie)
+  assert.equal(JSON.parse(importing.body!).importing,true)
+  assert.doesNotMatch(importing.body!,/internal-prefix/)
 })

@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { Copy, Download, FileSpreadsheet, Mail, Share } from 'lucide-react'
 import { composeLink, draftFile, validRecipient, validSender, type Mail as Report } from './ioc-mail'
 
-function download(file: Blob, name: string) {
+export function download(file: Blob, name: string) {
   const url = URL.createObjectURL(file)
   const link = document.createElement('a')
   link.href = url

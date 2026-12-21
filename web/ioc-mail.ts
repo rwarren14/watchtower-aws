@@ -1,8 +1,9 @@
-import type { Finding } from './model'
+import { defang, infobloxCredit, type Finding } from './model'
+import { groupHosts, type Snapshot } from './results'
 
 export type HostMatch = {
-  a: Pick<Finding, 'published' | 'updatedOn' | 'cve' | 'kevAdded' | 'sources'>
-  i: Pick<Finding['indicators'][number], 'name' | 'role' | 'confidence'>
+  a: Partial<Pick<Finding, 'id'>> & Pick<Finding, 'published' | 'updatedOn' | 'cve' | 'kevAdded' | 'sources'>
+  i: Pick<Finding['indicators'][number], 'name' | 'role' | 'confidence' | 'infoblox'>
 }
 
 // The monitor accepts external reporting. Keep free text on one line and
@@ -18,37 +19,46 @@ function cell(value: string) {
   return '"' + safe.replaceAll('"', '""') + '"'
 }
 
-export function makeMail(matches: HostMatch[], now = new Date()) {
+export function makeMail(input: HostMatch[] | Snapshot, now = new Date()) {
+  const groups = Array.isArray(input) ? groupHosts(input) : input.groups
+  if (!groups.length) throw new Error('No indicators to email.')
   const day = new Intl.DateTimeFormat('sv-SE', { timeZone: 'America/New_York' }).format(now)
-  const hosts = new Map<string, Map<string, string[]>>()
-  for (const { a, i } of matches) {
-    const host = i.name.trim().toLowerCase().replaceAll('[.]', '.').replace(/\.$/, '').replaceAll('.', '[.]')
-    if (!host) continue
-    const entries = hosts.get(host) ?? new Map<string, string[]>()
-    const fields = [i.role, i.confidence, a.sources[0]?.name || '', a.updatedOn || a.published,
-      a.cve || '', a.kevAdded || ''].map(label)
-    const [role, confidence, publisher, date, cve, kev] = fields
-    const caption = [role, confidence + ' confidence', cve, kev && 'KEV added ' + kev, publisher, date]
-      .filter(Boolean).join(' · ')
-    entries.set(caption, fields)
-    hosts.set(host, entries)
-  }
-  if (!hosts.size) throw new Error('No indicators to email.')
-  const rows = [...hosts].map(([host, records]) => [host, [...records.keys()].join(' | ')])
+  const hosts = groups.map(({name, evidence}) => {
+    const entries = new Map<string, string[]>()
+    const hasInfoblox = evidence.some(({i}) => i.infoblox?.length)
+    for (const { a, i } of evidence) {
+      const fields = [i.role, i.confidence, a.sources.map(s => s.name).join(', '), a.updatedOn || a.published,
+        a.cve || '', a.kevAdded || '', a.id || '',
+        i.infoblox?.map(v => v.classification + ' (' + v.detected + ')').join(', ') || ''].map(label)
+      const [role, confidence, publisher, date, cve, kev, id, classification] = fields
+      const caption = [role, confidence + ' confidence', cve, kev && 'KEV added ' + kev, publisher, date, id,
+        classification && 'Infoblox ' + classification]
+        .filter(Boolean).join(' · ')
+      entries.set(caption, fields)
+    }
+    return { host: defang(name), entries, hasInfoblox }
+  })
+  const credited = hosts.some(h => h.hasInfoblox)
+  const rows = hosts.map(({host, entries}) => [host, [...entries.keys()].join(' | ')])
   const count = rows.length
   const description = count + ' defanged DNS ' + (count === 1 ? 'indicator' : 'indicators')
   const subject = 'Watchtower | ' + description + ' | ' + day
-  const summary = 'For review only. A DNS lookup alone does not establish a connection or compromise. Check report dates before taking action.'
+  const summary = 'For review only. A DNS lookup alone does not establish a connection or compromise. Check report dates before taking action.' +
+    (credited ? ' ' + infobloxCredit : '')
   const body = [summary, ...rows.map(([host, details]) => host + '\r\n' + details)].join('\r\n\r\n')
-  const columns = ['Reported role', 'Confidence', 'Source', 'Report date', 'CVE', 'KEV added']
-  const records = [...hosts].map(([host, entries]) => {
+  const columns = ['Reported role', 'Confidence', 'Source', 'Report date', 'CVE', 'KEV added', 'Report ID']
+  if (credited) columns.push('Infoblox classification (detected)')
+  const records = hosts.map(({host, entries, hasInfoblox}) => {
     const details = [...entries.values()]
     // Keep the same report order across columns for a host with multiple sources.
-    return [host, ...columns.map((_, k) => {
+    const row = [host, ...columns.map((_, k) => {
       const values = details.map(fields => fields[k])
       return values.some(Boolean) ? values.map(v => v || 'N/A').join(' | ') : ''
     })]
+    if (credited) row.push(hasInfoblox ? infobloxCredit : '')
+    return row
   })
+  if (credited) columns.push('Attribution')
   const csv = '\ufeff' + [['Defanged hostname', ...columns], ...records]
     .map(row => row.map(cell).join(',')).join('\r\n') + '\r\n'
   return { subject, summary, body, csv, count, rows, filename: 'watchtower-iocs-' + day + '.csv' }

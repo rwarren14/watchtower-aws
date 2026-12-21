@@ -1,44 +1,80 @@
 import { createHash } from 'node:crypto'
 import { XMLParser } from 'fast-xml-parser'
 import { z } from 'zod'
-import type { Finding, Lead } from '../web/model.ts'
+import type { Finding, Lead, SourceHealth } from '../web/model.ts'
+import { collectInfoblox, type Snapshot } from './infoblox.ts'
 
-// All requests originate here. Never dereference a link, hostname, or
+export type Checkpoints = { checked: number; catalog?: string; sources?: SourceHealth[]; infoblox?: Snapshot }
+export type Report = {
+  catalog: string; total: number; partial: boolean; detail: string
+  findings: Finding[]; leads: Lead[]; sources?: SourceHealth[]; infoblox?: Snapshot
+}
+
+const msDay = 86_400_000
+class Unavailable extends Error {}
+class Incomplete extends Error {}
+class RegressedCatalog extends Error {}
+const kevDays = 30
+const leadLimit = 20
+
+function failure(id: string, name: string, error: unknown, checked: number, prior?: SourceHealth): SourceHealth {
+  const [state, reason] = error instanceof RegressedCatalog ? ['stale', 'No replacement as recent as the verified catalog'] as const :
+    error instanceof Unavailable ? ['failed', 'Request failed'] as const :
+    error instanceof Incomplete ? ['incomplete', 'Response exceeds processing limits'] as const :
+    ['invalid', 'Invalid source format or no trusted entries'] as const
+  return { id, name, attempted: checked, state, reason, success: prior?.success,
+    count: prior?.count ?? 0, newest: prior?.newest, digest: prior?.digest }
+}
+
+function success(id: string, name: string, checked: number, prior: SourceHealth | undefined,
+  { newest, count, digest, endpoint }: Pick<SourceHealth, 'newest'|'count'|'digest'|'endpoint'>): SourceHealth {
+  const days = id === 'kev' ? kevDays : id === 'certcc' ? 120 : 45
+  const stale = newest && Date.parse(day(checked)) - Date.parse(newest) > days * msDay
+  return { id, name, attempted: checked, success: checked, newest, count, digest, endpoint,
+    state: stale ? 'stale' : digest === prior?.digest ? 'unchanged' : 'ok',
+    reason: stale ? 'Newest entry is over ' + days + ' days old' : undefined }
+}
+const hash = (text:string) => createHash('sha256').update(text).digest('hex')
+
+// Use only fixed request targets. Never dereference a link, hostname, or
 // enclosure found in a feed, even when the publisher is on this list.
 const kev = [
   'https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json',
   'https://raw.githubusercontent.com/cisagov/kev-data/develop/known_exploited_vulnerabilities.json',
 ]
 const publishers = [
-  ['Microsoft', 'https://www.microsoft.com/en-us/security/blog/feed/', ['www.microsoft.com','techcommunity.microsoft.com']],
-  ['Google', 'https://feeds.feedburner.com/threatintelligence/pvexyqv7v0v', ['cloud.google.com']],
-  ['Huntress', 'https://www.huntress.com/blog/rss.xml', ['www.huntress.com']],
-  ['Talos', 'https://blog.talosintelligence.com/rss/', ['blog.talosintelligence.com']],
-  ['Unit 42', 'https://unit42.paloaltonetworks.com/feed/', ['unit42.paloaltonetworks.com']],
-  ['Cloudflare', 'https://blog.cloudflare.com/rss/', ['blog.cloudflare.com']],
-  ['CERT/CC', 'https://www.kb.cert.org/vuls/atomfeed/', ['www.kb.cert.org','kb.cert.org']],
+  ['microsoft', 'Microsoft', 'https://www.microsoft.com/en-us/security/blog/feed/', ['www.microsoft.com','techcommunity.microsoft.com']],
+  ['google', 'Google', 'https://feeds.feedburner.com/threatintelligence/pvexyqv7v0v', ['cloud.google.com']],
+  ['huntress', 'Huntress', 'https://www.huntress.com/blog/rss.xml', ['www.huntress.com']],
+  ['talos', 'Talos', 'https://blog.talosintelligence.com/rss/', ['blog.talosintelligence.com']],
+  ['unit42', 'Unit 42', 'https://unit42.paloaltonetworks.com/feed/', ['unit42.paloaltonetworks.com']],
+  ['cloudflare', 'Cloudflare', 'https://blog.cloudflare.com/rss/', ['blog.cloudflare.com']],
+  ['certcc', 'CERT/CC', 'https://www.kb.cert.org/vuls/atomfeed/', ['www.kb.cert.org','kb.cert.org']],
 ] as const
 
 async function read(fetcher: typeof fetch, url: string, limit: number) {
   const response = await fetcher(url, {
     signal: AbortSignal.timeout(10_000), redirect: 'error', credentials: 'omit',
-    headers: { 'User-Agent': 'Watchtower/1.0 (defensive threat research)' }
-  })
-  if (response.status !== 200 || !response.body || response.redirected ||
-      Number(response.headers.get('content-length')) > limit) {
+    headers: { 'User-Agent': 'Watchtower/1.2.0 (defensive threat research)' }
+  }).catch(() => { throw new Unavailable() })
+  if (response.status !== 200 || !response.body || response.redirected) {
     await response.body?.cancel()
-    throw Error('Source unavailable')
+    throw new Unavailable()
+  }
+  if (Number(response.headers.get('content-length')) > limit) {
+    await response.body.cancel()
+    throw new Incomplete()
   }
   const reader = response.body.getReader()
   const chunks: Uint8Array[] = []
   let size = 0
   for (;;) {
-    const { value, done } = await reader.read()
+    const { value, done } = await reader.read().catch(() => { throw new Unavailable() })
     if (done) break
     size += value.byteLength // fetch delivers decoded bytes, so enforce the limit again here.
     if (size > limit || chunks.length >= 8192) {
       await reader.cancel()
-      throw Error('Response exceeds budget')
+      throw new Incomplete()
     }
     chunks.push(value)
   }
@@ -50,7 +86,7 @@ const line = (v: string, n = 220) => v.replace(/<[^<>]{0,512}>/g, ' ')
   .replace(/\s+/g, ' ').trim().slice(0, n)
 const day = (ms: number) => new Date(ms).toISOString().slice(0, 10)
 const catalogSchema = z.object({
-  catalogVersion: z.string().regex(/^\d{4}\.\d{2}\.\d{2}(?:\.\d+)?$/),
+  catalogVersion: z.string().max(20).regex(/^\d{4}\.\d{2}\.\d{2}(?:\.\d+)?$/),
   count: z.number().int().positive(),
   vulnerabilities: z.array(z.object({
     cveID: z.string().regex(/^CVE-\d{4}-\d{4,10}$/),
@@ -64,33 +100,64 @@ const catalogSchema = z.object({
 const dnsTarget = /\b(?:m?dns(?:sec)?|domain name system) (?:server|resolver|parser|service|daemon|proxy|forwarder|packet|response|request|message|cache poisoning|client)s?\b|\b(?:dnsmasq|named\.conf|bind 9|powerdns|unbound dns)\b/i
 const dnsProduct = /\b(?:dns(?:sec)?(?![- ]?\d)|domain name system|dnsmasq|powerdns|ISC BIND)\b/i
 
-async function catalog(fetcher: typeof fetch) {
-  for (const [index, url] of kev.entries()) {
-    try {
-      const data = catalogSchema.parse(JSON.parse(await read(fetcher, url, 6_000_000)))
-      const findings: Finding[] = []
-      for (const v of data.vulnerabilities) {
-        if (!dnsProduct.test(v.product) && !dnsTarget.test(v.vulnerabilityName) &&
-            !/\b(?:vulnerab\w+ (?:in|affecting) |malicious |crafted )(?:m?dns|domain name system) (?:packets?|requests?|responses?|servers?|messages?)\b/i.test(v.shortDescription)) continue
-        findings.push({
-          id: 'kev-' + v.cveID.toLowerCase(), title: line(v.vulnerabilityName, 150),
-          published: v.dateAdded, cve: v.cveID, kevAdded: v.dateAdded,
-          category: 'DNS exploitation', confidence: 'High',
-          summary: line(v.shortDescription, 750),
-          evidence: 'CISA lists this CVE as exploited. The DNS component is identified in the catalog. The date shown is the KEV addition date.',
-          indicators: [],
-          gap: 'A domain policy alone may leave vulnerable DNS packet processing exposed.',
-          checks: [
-            'Confirm affected versions, exposure and vendor remediation with the service owner.',
-            'Check DNS service errors, unexpected configuration changes and endpoint evidence for the affected systems.'
-          ],
-          sources: [{ name: 'CISA KEV · ' + v.cveID, url: 'https://www.cisa.gov/known-exploited-vulnerabilities-catalog?search_api_fulltext=' + v.cveID }]
-        })
-      }
-      return { name: index ? 'CISA mirror' : 'CISA', catalog: data.catalogVersion, total: data.count, findings }
-    } catch { /* A malformed or incomplete primary also warrants trying the official mirror. */ }
+async function readCatalog(fetcher: typeof fetch, checked: number, index: number) {
+  const url = kev[index]
+  const data = catalogSchema.parse(JSON.parse(await read(fetcher, url, 6_000_000)))
+  const versionDay = data.catalogVersion.slice(0,10).replaceAll('.', '-')
+  if (!z.string().date().safeParse(versionDay).success || Date.parse(versionDay) > checked + msDay)
+    throw Error('Invalid catalog version date')
+  const findings: Finding[] = []
+  let newest = ''
+  for (const v of data.vulnerabilities) {
+    if (v.dateAdded > newest) newest = v.dateAdded
+    if (!dnsProduct.test(v.product) && !dnsTarget.test(v.vulnerabilityName) &&
+        !/\b(?:vulnerab\w+ (?:in|affecting) |malicious |crafted )(?:m?dns|domain name system) (?:packets?|requests?|responses?|servers?|messages?)\b/i.test(v.shortDescription)) continue
+    findings.push({
+      id: 'kev-' + v.cveID.toLowerCase(), title: line(v.vulnerabilityName, 150),
+      published: v.dateAdded, cve: v.cveID, kevAdded: v.dateAdded,
+      category: 'DNS exploitation', confidence: 'High',
+      summary: line(v.shortDescription, 750),
+      evidence: 'CISA lists this CVE as exploited. The DNS component is identified in the catalog. The date shown is the KEV addition date.',
+      indicators: [],
+      gap: 'A domain policy alone may leave vulnerable DNS packet processing exposed.',
+      checks: [
+        'Confirm affected versions, exposure and vendor remediation with the service owner.',
+        'Check DNS service errors, unexpected configuration changes and endpoint evidence for the affected systems.'
+      ],
+      sources: [{ name: 'CISA KEV · ' + v.cveID, url: 'https://www.cisa.gov/known-exploited-vulnerabilities-catalog?search_api_fulltext=' + v.cveID }]
+    })
   }
-  return null
+  if (Date.parse(newest) > checked + msDay) throw Error('Future catalog')
+  return { name: index ? 'CISA mirror' : 'CISA', catalog: data.catalogVersion, total: data.count, findings,
+    newest, digest: hash(JSON.stringify(data)), endpoint: index ? 'Mirror' : 'Primary' }
+}
+
+// The date is zero-padded. Optional same-day revision numbers (e.g. 9 and 10)
+// must be compared numerically, including across upgrades from older state.
+function compareVersion(a: string, b: string) {
+  return a.slice(0,10).localeCompare(b.slice(0,10)) || Number(a.slice(11)) - Number(b.slice(11))
+}
+
+async function catalog(fetcher: typeof fetch, { checked, catalog: previous }: Checkpoints, prior?: SourceHealth) {
+  let best: Awaited<ReturnType<typeof readCatalog>> | undefined
+  let error: unknown
+  for (const index of kev.keys()) {
+    try {
+      const data = await readCatalog(fetcher, checked, index)
+      if ((prior?.newest && data.newest < prior.newest) ||
+          (previous && previous !== 'Unavailable' && compareVersion(data.catalog, previous) < 0)) {
+        error = new RegressedCatalog()
+        continue
+      }
+      if (!best || data.newest > best.newest ||
+          (data.newest === best.newest && compareVersion(data.catalog, best.catalog) > 0)) best = data
+      if (Date.parse(day(checked)) - Date.parse(best.newest) <= kevDays * msDay) return best
+    } catch (e) {
+      if (!(error instanceof RegressedCatalog)) error = e
+    }
+  }
+  if (best) return best // A valid but stale read is still marked partial.
+  throw error
 }
 
 const directRole = /\b(?:C2|C&C|command[ -]and[ -]control|phishing|malware|payload|beacon|exfiltration|delivery|downloads?|loader|campaign infrastructure)\b/i
@@ -142,7 +209,7 @@ function microsoftReport(lead: Lead, html: string): Finding | undefined {
     }
   }
   if (!hosts.size) return
-  if (hosts.size > 120) throw Error('Report exceeds indicator budget')
+  if (hosts.size > 120) throw new Incomplete()
   return {
     id: 'microsoft-' + createHash('sha256').update(lead.url).digest('hex').slice(0, 24),
     title: line(lead.title, 150), published: lead.published,
@@ -174,8 +241,8 @@ const relevant = /\b(?:DNS(?:SEC)?|domain name system|C2|command[ -]and[ -]contr
 const asArray = (v: unknown): unknown[] => Array.isArray(v) ? v : v == null ? [] : [v]
 const field = (v: unknown) => typeof v === 'string' ? v : ''
 
-async function research(source: typeof publishers[number], since: number, fetcher: typeof fetch) {
-  const [name, endpoint, allowed] = source
+async function research(source: typeof publishers[number], since: number, fetcher: typeof fetch, checked: number) {
+  const [id, name, endpoint, allowed] = source
   const xml = await read(fetcher, endpoint, 4_000_000)
   if (/<!\s*(?:DOCTYPE|ENTITY)\b/i.test(xml)) throw Error('XML declarations are disabled')
   const parser = new XMLParser({
@@ -184,10 +251,11 @@ async function research(source: typeof publishers[number], since: number, fetche
   })
   const doc = parser.parse(xml, true)
   const entries = asArray(doc?.rss?.channel?.item ?? doc?.feed?.entry)
-  if (!entries.length || entries.length > 3000) throw Error('Invalid feed')
+  if (entries.length > 3000) throw new Incomplete()
   const leads: Lead[] = []
   const findings: Finding[] = []
-  let valid = 0
+  let valid = 0, newest = -Infinity
+  const digest = createHash('sha256')
   for (const entry of entries) {
     if (!entry || typeof entry !== 'object') continue
     const row = entry as Record<string,unknown>
@@ -197,41 +265,66 @@ async function research(source: typeof publishers[number], since: number, fetche
     const url = asArray(row.link).map(link => reportUrl(
       typeof link === 'string' ? link : (link as Record<string,unknown>)?.['@_href'], allowed
     )).find(Boolean)
-    if (!title || !url || !Number.isFinite(published) || published > Date.now() + 86400000) continue
+    if (!title || !url || !Number.isFinite(published) || published > checked + msDay) continue
+    const date = Number.isFinite(updated) && updated <= checked + msDay ? Math.max(published, updated) : published
+    newest = Math.max(newest, date)
+    digest.update(JSON.stringify([url, title, published, date, row.description, row.summary, row['content:encoded']]))
     valid++
     const lead = { title, url, published: day(published) }
     const html = field(row['content:encoded'])
-    const finding = name === 'Microsoft' ? microsoftReport(lead, html) : undefined
+    const finding = id === 'microsoft' ? microsoftReport(lead, html) : undefined
     if (finding) findings.push(finding)
-    else if (Math.max(published, updated || 0) >= since &&
+    else if (date >= since &&
       relevant.test([title, field(row.description), field(row.summary), html].join(' '))) leads.push(lead)
   }
   if (!valid) throw Error('No trusted entries')
-  return { name, leads, findings }
+  return { name, leads, findings, count: valid, newest: day(newest), digest: digest.digest('hex') }
 }
 
-export async function collect(sinceMs: number, fetcher: typeof fetch = fetch) {
-  if (!Number.isFinite(sinceMs)) throw Error('Invalid lookback')
-  const [data, feeds] = await Promise.all([
-    catalog(fetcher), Promise.allSettled(publishers.map(p => research(p, sinceMs, fetcher)))
+// State from older releases has no per-source checkpoint. Only those reads need
+// the overall fallback. A down publisher never widens another feed's window.
+export async function collect(sinceMs: number, fetcher: typeof fetch = fetch,
+  context: Checkpoints = { checked: Date.now() }) {
+  if (!Number.isFinite(sinceMs) || !Number.isFinite(context.checked)) throw Error('Invalid lookback')
+  const { checked } = context
+  const prior = new Map(context.sources?.map(s => [s.id, s]))
+  const [kevResult, feeds, intel] = await Promise.all([
+    catalog(fetcher, context, prior.get('kev')).then(data => ({ data }), (error: unknown) => ({ error })),
+    Promise.allSettled(publishers.map(p => {
+      const checkpoint = prior.get(p[0])?.success
+      return research(p, checkpoint == null ? sinceMs : checkpoint - 2 * msDay, fetcher, checked)
+    })),
+    collectInfoblox(context.infoblox, checked, fetcher).catch(() => ({
+      snapshot: context.infoblox, health: { ...failure('infoblox', 'Infoblox', new Incomplete(), checked,
+        prior.get('infoblox')), reason: 'Snapshot processing interrupted' }
+    }))
   ])
-  const checked = data ? [data.name] : []
-  const missing = data ? [] : ['CISA and mirror']
+  const data = 'data' in kevResult ? kevResult.data : undefined
+  const sources = ['error' in kevResult
+    ? failure('kev', 'CISA KEV', kevResult.error, checked, prior.get('kev'))
+    : success('kev', 'CISA KEV', checked, prior.get('kev'), { ...kevResult.data, count: kevResult.data.total })]
   const findings = data?.findings ?? []
   const leads = new Map<string, Lead>()
   feeds.forEach((r, i) => {
-    if (r.status === 'rejected') { missing.push(publishers[i][0]); return }
-    checked.push(r.value.name)
+    const [id, name] = publishers[i]
+    if (r.status === 'rejected') {
+      sources.push(failure(id, name, r.reason, checked, prior.get(id)))
+      return
+    }
+    sources.push(success(id, name, checked, prior.get(id), r.value))
     findings.push(...r.value.findings)
     for (const item of r.value.leads) leads.set(item.url, item)
   })
+  sources.push({ ...intel.health, success: intel.health.success ?? prior.get('infoblox')?.success })
   const unique = [...new Map(findings.map(f => [f.id, f])).values()]
-  const limited = [...leads.values()].sort((a,b) => b.published.localeCompare(a.published)).slice(0, 20)
+  const limited = [...leads.values()].sort((a,b) => b.published.localeCompare(a.published)).slice(0, leadLimit)
+  const read = sources.filter(s => s.state === 'ok' || s.state === 'unchanged')
+  const issues = sources.filter(s => !read.includes(s))
   const detail = [
-    checked.length ? 'Read ' + checked.join(', ') + '.' : '',
-    missing.length ? 'Unavailable or invalid feeds include ' + missing.join(', ') + '.' : '',
-    leads.size ? 'Showing ' + limited.length + ' of ' + leads.size + ' research leads for review.' : ''
+    read.length ? 'Read ' + read.map(s => s.id === 'kev' ? data?.name : s.name).join(', ') + '.' : '',
+    issues.length ? 'Check coverage for ' + issues.map(s => s.id === 'kev' && !data ? 'CISA and mirror' : s.name).join(', ') + '.' : '',
+    leads.size ? 'Showing ' + limited.length + ' of ' + leads.size + ' research leads for review (limit ' + leadLimit + ' per run).' : ''
   ].filter(Boolean).join(' ')
-  return { catalog: data?.catalog ?? 'Unavailable', total: data?.total ?? 0,
-    partial: missing.length > 0, detail, findings: unique, leads: limited }
+  return { catalog: data?.catalog ?? 'Unavailable', total: data?.total ?? 0, sources,
+    partial: issues.length > 0, detail, findings: unique, leads: limited, infoblox: intel.snapshot }
 }

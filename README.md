@@ -8,7 +8,7 @@ Public source contributions are welcome through pull requests. This project is i
 
 ## Who can sign in
 
-Version 1.1.0 supports public Analyst registration. The local preview and hosted reference enable it. The AWS template defaults to `AllowPublicSignup=false` to preserve existing access. Set [`AllowPublicSignup=true`](docs/operations.md#public-analyst-registration) to offer **Sign in** and **Create account** on AWS. Anyone who registers can read the findings and monitor history and export indicators.
+Version 1.2.0 retains public Analyst registration. The local preview and hosted reference enable it. The AWS template defaults to `AllowPublicSignup=false` to preserve existing access. Set [`AllowPublicSignup=true`](docs/operations.md#public-analyst-registration) to offer **Sign in** and **Create account** on AWS. Anyone who registers can read the findings and monitor history, review Infoblox domains and export indicators.
 
 | Account | Sign-in | Review access |
 | --- | --- | --- |
@@ -44,6 +44,15 @@ Open [the local preview](http://127.0.0.1:5173/) and choose **Create account** t
 
 Use a browser that supports secure cookies on loopback. The preview listens only on `127.0.0.1:5173`. Its in-memory database disappears on exit. It runs no schedules, sends no email and needs no cloud credentials. Stop it with Control-C.
 
+### Try the populated dashboard
+
+Run `npm run demo` and open the [local Analyst demo](http://127.0.0.1:5174/). This separate, loopback-only preview uses a disposable in-memory session, sample reports and a synthetic domain list. Account changes are disabled. No live collection or AWS account is needed. Stop it with Control-C. The fixture is excluded from production bundles.
+
+1. Open **Indicators**. The sample reports share one hostname. Expand it to see two reports, two roles and a separate Infoblox classification.
+2. Search for `alpha[.]example[.]test` in **Threat inbox**. **Export CSV / JSON** shows one matching host. **Complete findings** includes both hosts from the report. CSV, host JSON and email drafts include only the matching host. Nothing is sent automatically.
+3. Check **Saved** and open the long hostname's report. At 320, 390, 800 and 1280 px, check filters, publisher names, keyboard navigation, wrapping and access to the drawer actions.
+4. Open **Monitor history** for the nine source statuses. **Review Infoblox domains** displays 25 of 27 sample domains on the first page. Unmatched domains stay outside the inbox and exports.
+
 ## Architecture
 
 | Component | Responsibility |
@@ -51,7 +60,7 @@ Use a browser that supports secure cookies on loopback. The preview listens only
 | API Gateway HTTP API and web Lambda | Serve the React client and handle account, roster and finding requests. Require a valid session to return private data. |
 | Bootstrap Lambda | Generate one expiring owner activation link for a trusted IAM operator. No public route. |
 | DynamoDB | Store account verifiers, expiring sessions, invitation digests, rate limits, findings, personal reviews, run history and notification state. Use conditional transactions and point-in-time recovery. |
-| Hourly monitor Lambda | Check CISA KEV with official mirror fallback, read original research feeds, record quiet checks and route changes or new coverage interruptions to SNS. |
+| Hourly monitor Lambda | Check KEV with mirror fallback, seven research feeds and Infoblox. Record each source's health and route changes, outages and recoveries to SNS. |
 | Hourly invitation Lambda | Deliver admin-approved invitations through an exact verified SES sender. An ambiguous handoff requires manual review. |
 | CloudWatch and SNS | Retain function logs for 30 days and route function error alarms to the alert topic. Subscribers are opt-in. |
 
@@ -65,7 +74,7 @@ The deployment has its own accounts and data. No previous users, findings, token
 
 ## What the monitor can verify
 
-The collector matches DNS-related KEVs and extracts exact role-bearing hosts from supported Microsoft IOC tables. Other relevant research is listed for human verification. A partial check names unavailable sources and preserves the last good checkpoint. Feed rotation or a new report format may omit evidence. Read [source coverage](docs/sources.md) before relying on the results.
+The collector matches DNS-related KEVs and extracts exact role-bearing hosts from supported Microsoft IOC tables. Other relevant research is listed for human verification. [Infoblox Threat Intel](https://github.com/infobloxopen/threat-intelligence#indicators) supplies additional classifications under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Watchtower selects, normalizes, groups and defangs domains. A match alone never creates a finding or changes its confidence. Feed rotation or a new format may omit evidence. Read [source coverage](docs/sources.md) and the [1.2.0 upgrade guide](docs/operations.md#upgrade-to-120) before rollout.
 
 ## Validation
 
