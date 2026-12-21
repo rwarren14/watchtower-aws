@@ -82,3 +82,32 @@ dialog{padding:0;border:0;outline:0;width:min(600px,100%);max-width:100%;color:v
 .sourceLink { overflow-wrap: anywhere }
 .empty p { max-width: 47ch; margin: auto; font-size: .95rem }
 .leads .byline { display: block; margin-top: .2rem; font-size: .8rem }
+
+.gate:has(.public-auth){padding-block:42px 84px}
+.public-auth h1{font-size:clamp(2.15rem,3.25vw,3.125rem);text-wrap:balance}
+.access-tabs{display:grid;grid-template-columns:1fr 1fr;gap:4px;padding:4px;background:#ebf1ef;border-radius:12px;margin-top:26px}
+.access-tabs button{color:var(--mid);padding:9px 4px;border:1px solid transparent;border-radius:9px;font-weight:550;font-size:.95rem;letter-spacing:-.01em;min-height:44px}
+.access-tabs button:hover{color:var(--green);background:#f4faf7}
+.access-tabs button[aria-selected=true]{color:#09513f;background:#fff;border-color:#d4e2de;box-shadow:0 2px 4px #0c222310}
+.public-auth form{margin-top:25px}
+.public-auth p{margin:0 0 18px;line-height:1.5;font-size:1rem}
+.public-auth p strong{color:var(--green)}
+.public-auth #username-help{display:block;margin:-10px 0 17px;color:var(--mid)}
+.public-auth form:has(#username-help){margin-top:18px}
+.public-auth form:has(#username-help) .field{margin-bottom:16px}
+.public-auth form:has(#username-help) .input{height:50px;margin-top:6px}
+.public-auth form:has(#username-help) .primary{margin-top:22px}
+@media(max-height:800px) and (min-width:741px){
+ .gate:has(.public-auth){padding-block:25px 64px}
+ .gate:has(.public-auth) footer{bottom:22px}
+}
+@media(max-width:740px){
+ .auth:has(.public-auth) .art{height:clamp(135px,20svh,185px);padding-block:20px}
+ .auth:has(.public-auth) .caption h2{font-size:1.35rem}
+ .gate:has(.public-auth){padding-block:28px 0}
+ .gate:has(.public-auth) footer{margin:27px auto 20px}
+ .public-auth h1{font-size:clamp(1.86rem,8.5vw,2.23rem)}
+ .access-tabs{margin-top:18px}
+ .public-auth form{margin-top:19px}
+ .public-auth form:has(#username-help) .primary{white-space:normal}
+}

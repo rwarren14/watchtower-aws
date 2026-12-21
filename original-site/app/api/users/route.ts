@@ -2,7 +2,7 @@ import { z } from 'zod'
 import { validRecipient } from '../../ioc-mail'
 import {
  context, db, fail, inviteSender, json, ownerLogin, random, reservedEmail, safePost,
- writeGuard, type Access, type Member
+ selfRegistered, validHandle, writeGuard, type Access, type Member
 } from '../../server'
 
 export const dynamic = 'force-dynamic'
@@ -13,7 +13,8 @@ const version = z.string().regex(/^[a-f0-9]{32}$/)
 const command = z.union([
  z.object({action:z.literal('create'),email,role}).strict(),
  z.object({action:z.literal('role'),email,version,role}).strict(),
- z.object({action:z.enum(['disable','restore','send','renew','revoke']),email,version}).strict()
+ z.object({action:z.enum(['send','renew','revoke']),email,version}).strict(),
+ z.object({action:z.enum(['disable','restore']),email:z.union([email,z.string().trim().toLowerCase().refine(validHandle)]),version}).strict()
 ])
 const denied = () => fail('Only signed-in admins can manage users.',403)
 const conflict = () => fail('This user or invitation changed. Refresh the list and try again.',409)
@@ -25,7 +26,7 @@ async function roster(c:Access) {
   db().prepare('SELECT checked FROM invite_checks WHERE id=1')
  ])
  const users = (rows.results as Member[]).map(m => ({
-  email:m.email, role:m.role, owner:false, self:m.user_id===c.id,
+  email:m.email, role:m.role, owner:false, self:m.user_id===c.id,selfRegistered:selfRegistered(m),
   status:m.user_id ? (m.disabled?'disabled':'active') : (m.expires!>now?'pending':'expired'),
   expires:m.expires, version:m.version, delivery:m.delivery, sentAt:m.sent_at, issue:m.issue
  }))
@@ -79,7 +80,7 @@ export async function POST(req:Request) {
    case 'disable':
    case 'restore':
     statements.push(action==='role'
-     ? set('role=?','user_id IS NOT NULL AND disabled=0 AND role<>?',cmd.role,cmd.role)
+     ? set('role=?',"user_id IS NOT NULL AND delivery<>'self' AND disabled=0 AND role<>?",cmd.role,cmd.role)
      : set('disabled=?','user_id IS NOT NULL AND disabled=?',+(action==='disable'),+(action==='restore')))
     // Only a successful transition can match this fresh revision.
     statements.push(db().prepare('DELETE FROM sessions WHERE owner IN (SELECT user_id FROM members WHERE email=? AND version=?)').bind(email,next))

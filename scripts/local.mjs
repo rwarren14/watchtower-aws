@@ -9,7 +9,7 @@ const port=5173
 const host='127.0.0.1'
 const origin='http://'+host+':'+port
 Object.assign(process.env,{APP_ORIGIN:origin,OWNER_EMAIL:'owner@example.test',
-  SENDER_EMAIL:'sender@example.test',LOCAL_TEST:'1'})
+  SENDER_EMAIL:'sender@example.test',LOCAL_TEST:'1',ALLOW_PUBLIC_SIGNUP:'true'})
 // A separate preview bundle lets the web API and owner bootstrap share one
 // in-memory table. No preview code or bootstrap route is packaged for Lambda.
 await mkdir('dist/local',{recursive:true})
@@ -35,5 +35,6 @@ const server=createServer(async(req,res)=>{
 })
 server.listen(port,host,async()=>{
   const {url}=await bootstrap()
-  console.log('Private local demo only. Open once within 15 minutes to set a test password.\n'+url)
+  console.log('Local Analyst signup and sign-in at '+origin+'/')
+  console.log('One-time owner setup link. Open privately within 15 minutes.\n'+url)
 })

@@ -1,5 +1,5 @@
-import {useEffect,useState,useRef,type FormEvent} from 'react'
-import {Bookmark,BookmarkCheck,Check,ChevronDown,ChevronRight,CircleAlert,CircleCheck,Clock3,Copy,Download,ExternalLink,Eye,EyeOff,Globe2,KeyRound,Layers,LockKeyhole,LogOut,Mail,Radio,RefreshCw,Search,ShieldCheck,X,ScanLine,Inbox,History,Database,BookOpen,SignalHigh,SignalMedium,UsersRound} from 'lucide-react'
+import {useEffect,useId,useState,useRef,type FormEvent} from 'react'
+import {Bookmark,BookmarkCheck,Check,ChevronDown,ChevronRight,CircleAlert,CircleCheck,Clock3,Copy,Download,ExternalLink,Eye,EyeOff,Globe2,KeyRound,Layers,LockKeyhole,LogOut,Mail,Radio,RefreshCw,Search,ShieldCheck,X,ScanLine,Inbox,History,Database,BookOpen,SignalHigh,SignalMedium,UserRound,UsersRound} from 'lucide-react'
 import {defang,type Entry,type Feed,type Role,type Stage,type Lead,type Conf,type Review} from './model'
 
 import {makeMail, type Mail as MailReport} from './ioc-mail'
@@ -12,7 +12,7 @@ class RequestError extends Error {
 }
 async function api(path:string,body?:object){
  const r=await fetch('/api/'+path,{cache:'no-store',headers:{'Content-Type':'application/json','X-Watch':'browser'},...(body?{method:'POST',body:JSON.stringify(body)}:{})})
- const data=await r.json().catch(()=>null) as (Feed & {error?:string;stage:Stage;username:string;expires:number})|null
+ const data=await r.json().catch(()=>null) as (Feed & {error?:string;canRegister?:boolean;stage:Stage;username:string;expires:number})|null
  if(r.status===401&&path.startsWith('feed')) location.reload()
  if(!data||!r.ok)throw new RequestError(r.status,data?.error||'Unable to reach Watchtower. Please try again.')
  return data
@@ -27,19 +27,37 @@ function CopyButton({value,label='Copy'}:{value:string;label?:string}){
 }
 function Password({label,auto,name='password'}:{label:string;auto:string;name?:string}){
  const [visible,set]=useState(false)
- return <label className="field">{label}<span className="input"><LockKeyhole/><input name={name} type={visible?'text':'password'} autoComplete={auto} maxLength={256} minLength={auto==='new-password'?15:1} required placeholder={auto==='new-password'?'At least 15 characters':'Enter your password'}/><button type="button" className="icon" onClick={()=>set(!visible)} aria-label={visible?'Hide password':'Show password'}>{visible?<EyeOff/>:<Eye/>}</button></span></label>
+ const id=useId()
+ return <div className="field"><label htmlFor={id}>{label}</label><span className="input"><LockKeyhole/><input id={id} name={name} type={visible?'text':'password'} autoComplete={auto} maxLength={256} minLength={auto==='new-password'?15:1} required placeholder={name==='confirm'?'Repeat your password':auto==='new-password'?'At least 15 characters':'Enter your password'}/><button type="button" className="icon" onClick={()=>set(!visible)} aria-label={(visible?'Hide ':'Show ')+label.toLowerCase()}>{visible?<EyeOff/>:<Eye/>}</button></span></div>
 }
 function NewPassword({current=false}:{current?:boolean}){
  return <>{current&&<Password name="current" label="Current password" auto="current-password"/>}<Password label="New password" auto="new-password"/><Password name="confirm" label="Confirm new password" auto="new-password"/></>
 }
 function ErrorBox({text}:{text:string}){return text?<div role="alert" className="error"><CircleAlert/>{text}</div>:null}
 function Shell({children}:{children:React.ReactNode}){
- return <main className="auth"><aside className="art"><Brand/><div className="visual"><img src="/orbit.svg" alt="" fetchPriority="high"/></div><div className="caption"><h2>DNS threat intelligence</h2><div><span><Database/>CISA KEV</span><i/><span><BookOpen/>Public threat research</span></div></div></aside><section className="gate">{children}<footer><ShieldCheck/> Private workspace</footer></section></main>
+ return <main className="auth"><aside className="art"><Brand/><div className="visual"><img src="/orbit.svg" alt="" fetchPriority="high"/></div><div className="caption"><h2>DNS threat intelligence</h2><div><span><Database/>CISA KEV</span><i/><span><BookOpen/>Public threat research</span></div></div></aside><section className="gate">{children}<footer><ShieldCheck/> Password protected</footer></section></main>
+}
+function AccessTabs({register,busy,select}:{register:boolean;busy:boolean;select:(register:boolean)=>void}){
+ return <div className="access-tabs" role="tablist" aria-label="Watchtower account" onKeyDown={e=>{
+  if(busy||!['ArrowLeft','ArrowRight','Home','End'].includes(e.key))return
+  e.preventDefault()
+  const next=e.key==='End'||(e.key!=='Home'&&!register)
+  e.currentTarget.querySelectorAll('button')[Number(next)].focus()
+  select(next)
+ }}>
+  {['Sign in','Create account'].map((label,i)=>{
+   const selected=register===!!i
+   return <button type="button" role="tab" id={'access-'+i} key={label} aria-controls="access-form"
+    aria-selected={selected} tabIndex={selected?0:-1} disabled={busy} onClick={()=>select(!!i)}>{label}</button>
+  })}
+ </div>
 }
 export default function App(){
  const [stage,setStage]=useState<Stage>(),[username,setUsername]=useState(''),[error,setError]=useState(''),[busy,setBusy]=useState(false)
  const [invite,setInvite]=useState<{role:Role;expires:number}>()
  const [invalidLink,setInvalidLink]=useState(false)
+ const [canRegister,setCanRegister]=useState(false)
+ const [register,setRegister]=useState(false)
  const init=useRef(false),inviteToken=useRef(''),requestId=useRef(0)
 
  function rejectInvite(){
@@ -49,7 +67,7 @@ export default function App(){
 
  async function load(){
   const id=++requestId.current
-  setError('');setStage(undefined);setInvite(undefined);setInvalidLink(false)
+  setError('');setStage(undefined);setInvite(undefined);setInvalidLink(false);setCanRegister(false);setRegister(false)
   if(location.hash.startsWith('#invite')){
    const matched=/^#invite=([a-f0-9]{64})$/.exec(location.hash)
    history.replaceState(history.state,'',location.pathname+location.search)
@@ -62,6 +80,7 @@ export default function App(){
    if(id!==requestId.current)return
    if(token&&(a.stage!=='invite'||!a.role||!a.username||!Number.isFinite(a.expires)))return rejectInvite()
    setUsername(a.username||'')
+   setCanRegister(a.stage==='login'&&a.canRegister===true)
    if(a.stage==='invite'&&a.role)setInvite({role:a.role,expires:a.expires})
    setStage(a.stage)
   }catch(e){
@@ -87,14 +106,14 @@ export default function App(){
   const id=requestId.current
   try{
    const form=Object.fromEntries(new FormData(event.currentTarget))
-   if(stage==='invite'&&form.password!==form.confirm)throw Error('The passwords do not match.')
+   if((register||stage==='invite')&&form.password!==form.confirm)throw Error('The passwords do not match.')
    const token=inviteToken.current
    const result=await api('account',stage==='invite'
     ?{action:'accept',password:form.password,token}
-    :{action:'login',password:form.password,username:form.username||username})
+    :{action:register&&canRegister?'register':'login',password:form.password,username:form.username})
    if(id!==requestId.current)return
    inviteToken.current=''
-   setInvite(undefined);setUsername(result.username||String(form.username||username));setStage(result.stage)
+   setInvite(undefined);setRegister(false);setUsername(result.username||String(form.username||username));setStage(result.stage)
   }catch(e){
    if(id!==requestId.current)return
    if(inviteToken.current&&e instanceof RequestError&&[401,403,404,409,410].includes(e.status))return rejectInvite()
@@ -122,18 +141,34 @@ export default function App(){
    {inviteToken.current&&<button className="link auth-link" type="button" disabled={busy} onClick={backToLogin}>Return to sign in</button>}
   </form>
  </div></Shell>
+ if(stage==='login')return <Shell><div className="authbox public-auth">
+  <h1>{register?'Join Watchtower':canRegister?'Welcome back':'Sign in'}</h1>
+  {canRegister?<AccessTabs register={register} busy={busy} select={next=>{if(next!==register){setRegister(next);setError('')}}}/>:
+    <p>Use your username or email and password. If you have an invitation, open its link to set your password.</p>}
+  <div role={canRegister?'tabpanel':undefined} id="access-form" aria-labelledby={canRegister?'access-'+Number(register):undefined}>
+   <form key={register?'register':'login'} onSubmit={login}>
+    {register?<><p>You’ll join as an <strong>Analyst</strong>. Only you can see your bookmarks and review status.</p>
+     <label className="field">Username<span className="input"><UserRound/>
+      <input type="text" name="username" autoComplete="username" autoCapitalize="none" spellCheck={false} placeholder="Choose a username"
+       required minLength={4} maxLength={32} pattern="[A-Za-z][A-Za-z0-9_\-]{3,31}" aria-describedby="username-help"/>
+     </span></label>
+     <small id="username-help">Start with a letter. Use 4–32 letters, numbers, underscores or hyphens.</small>
+     <NewPassword/>
+    </>:<>
+     <label className="field">Username or email<span className="input"><UserRound/>
+      <input name="username" type="text" autoComplete="username" autoCapitalize="none" spellCheck={false} placeholder="Username or invited email" maxLength={254} required defaultValue={username}/>
+     </span></label>
+     <Password label="Password" auto="current-password"/>
+    </>}
+    <ErrorBox text={error}/>
+    <button className="primary big" disabled={busy}>{busy?(register?'Creating account…':'Signing in…'):register?'Create account and sign in':'Sign in'}</button>
+   </form>
+  </div>
+ </div></Shell>
  return <Shell><div className="authbox">
-  <div className="overline">Invite-only access</div>
-  <h1>Sign in</h1>
-  <p>Use your Watchtower email and password. First time here? Open your single-use invitation link to set a password.</p>
-  {stage==='login'?<form onSubmit={login}>
-   <label className="field">Email address
-    <span className="input"><Mail/><input name="username" type="email" autoComplete="username" autoCapitalize="none" spellCheck={false} placeholder="name@example.com" maxLength={254} required value={username} onChange={e=>setUsername(e.target.value)}/></span>
-   </label>
-   <Password label="Password" auto="current-password"/>
-   <ErrorBox text={error}/>
-   <button className="primary big" disabled={busy}>{busy?'Signing in…':'Sign in'}</button>
-  </form>:error?<><ErrorBox text={error}/><button className="primary big" onClick={load}>Retry</button>{inviteToken.current&&<button className="link auth-link" onClick={backToLogin}>Return to sign in</button>}</>:<div className="loading" role="status"><RefreshCw className="spin"/>Checking access…</div>}
+  <div className="overline">Account access</div>
+  <h1>Watchtower</h1>
+  {error?<><ErrorBox text={error}/><button className="primary big" onClick={load}>Retry</button>{inviteToken.current&&<button className="link auth-link" onClick={backToLogin}>Return to sign in</button>}</>:<div className="loading" role="status"><RefreshCw className="spin"/>Checking access…</div>}
  </div></Shell>
 }
 function Confidence({value}:{value:Conf}){return <span className={'confidence '+value}>{value==='High'?<SignalHigh/>:<SignalMedium/>}{value}</span>}
@@ -297,7 +332,7 @@ function Dashboard({username,logout}:{username:string;logout:()=>Promise<void>})
  return <div className="dashboard" onClick={()=>menu&&open(false)}>
  <header><div className="wrap top"><Brand/><nav>{nav.slice(0,admin?5:4).map((n,j)=>{const Icon=icons[j];return <button className={section===j?'chosen':''} key={n} onClick={()=>tab(j)}><Icon/>{n}</button>})}</nav>
  <div className="account"><button className="avatar" aria-label="Account menu" aria-expanded={menu} onClick={e=>{e.stopPropagation();open(!menu)}}><span>{initials.length>1?initials.slice(0,2):username.slice(0,2).toUpperCase()}</span><ChevronDown/></button>
- {menu&&<div className="dropdown"><b>{username}{data.role&&<span className="role-label">{data.owner?'Owner':data.role}</span>}</b>{admin&&<button onClick={()=>tab(4)}><UsersRound/>Users</button>}<button onClick={()=>{err('');show(true)}}><KeyRound/>Change password</button><button onClick={()=>logout().catch(e=>err(message(e)))}><LogOut/>Sign out</button></div>}</div></div></header>
+ {menu&&<div className="dropdown"><b>{username}{data.role&&<span className="role-label">{data.owner?'Owner':data.role}{data.personalReviews?' · Personal reviews':''}</span>}</b>{admin&&<button onClick={()=>tab(4)}><UsersRound/>Users</button>}<button onClick={()=>{err('');show(true)}}><KeyRound/>Change password</button><button onClick={()=>logout().catch(e=>err(message(e)))}><LogOut/>Sign out</button></div>}</div></div></header>
  <main className="wrap content">{section===4&&admin?<Users/>:<><div className="intro"><div><h1>{nav[section]}</h1><button className="syncDetail" onClick={()=>tab(3)}><i className={!last||lag||last.outcome==='Partial'?'amberDot':''}/>{!last?loading?'Syncing…':'Awaiting first check':(lag?'Check overdue':last.outcome==='Partial'?'Partial check':last.outcome==='Baseline'?'Baseline added':'Last checked')+' · '+time(last.checked)}</button></div>
  <div className="tools"><button className="secondary" title="Sync with saved checks" onClick={()=>refresh(true)} disabled={loading}><RefreshCw className={loading?'spin':''}/>Sync</button>{canReview&&section!==3&&<button className="secondary emailButton" disabled={loading||!hosts.length} onClick={()=>setMail(makeMail(hosts))}><Mail/>Email IOCs</button>}{canReview&&section!==3&&<button disabled={!count} className="primary" onClick={()=>changeFile(exportRows)}><Download/>Export <span>JSON</span></button>}</div></div>
  <ErrorBox text={error}/>

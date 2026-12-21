@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import type { APIGatewayProxyEventV2, APIGatewayProxyStructuredResultV2 } from 'aws-lambda'
 import { z } from 'zod'
 import { account, session, users } from './identity.ts'
-import { check, get, list, page, put, write } from './store.ts'
+import { check, get, list, page, put, write, type Row } from './store.ts'
 
 const review = z.object({id:z.string().min(1).max(128), revision:z.string().min(1).max(128)})
 const update = z.union([
@@ -13,19 +13,39 @@ const update = z.union([
 ])
 const fail = (error:string,status:number) => Response.json({ error }, { status })
 
+// A new report revision reopens the case but keeps the bookmark. Never fill
+// gaps using the invited team's review state, even on the first page load.
+function personalState(row: Row | undefined, revision: string) {
+  return {
+    status: row?.revision === revision ? row.status : 'New',
+    saved: row?.saved === true
+  }
+}
+
 async function feed(req: Request) {
   const live = await session(req)
   if (!live) return fail('Sign in to read findings.',401)
   const { user,ticket } = live
+  // Username is immutable. Scope reads and writes to the session, never a
+  // user or partition identifier supplied by the browser.
+  const personal = user.selfRegistered ? 'P#' + user.email : undefined
   if (req.method === 'GET') {
     const cursor = new URL(req.url).searchParams.get('cursor') || undefined
     if (cursor && !/^[a-zA-Z0-9_-]{1,128}$/.test(cursor)) return fail('Invalid cursor.',400)
     const [findings, history, state] = await Promise.all([
       page('A',cursor), cursor ? [] : list('H',50,true), cursor ? undefined : get('M','state')
     ])
+    const rows = findings.rows
+    const states = personal && rows.length
+      ? await list(personal, Infinity, false, [rows[0].sk, rows[rows.length-1].sk])
+      : []
+    const byFinding = new Map(states.map(r => [r.sk, r]))
+    const alerts = rows.map(row => personal
+      ? { ...row.entry, ...personalState(byFinding.get(row.sk), row.entry.revision) }
+      : row.entry)
     return Response.json({
-      role:user.role,owner:user.owner,iocSender:user.role==='viewer'?'':user.email,
-      alerts:findings.rows.map(row=>row.entry),next:findings.next,
+      role:user.role,owner:user.owner,personalReviews:!!personal,iocSender:user.role==='viewer'||personal?'':user.email,
+      alerts,next:findings.next,
       runs:history.map(row=>row.run),lastComplete:state?.lastComplete ?? null
     })
   }
@@ -33,12 +53,18 @@ async function feed(req: Request) {
   const input = update.safeParse(await req.json().catch(()=>null))
   if (!input.success) return fail('Invalid review request.',400)
   const edit = input.data
-  const record = await get('A',edit.id)
+  const [record, previous] = await Promise.all([
+    get('A',edit.id), personal ? get(personal,edit.id) : undefined
+  ])
   if (!record || record.entry.revision!==edit.revision) return fail('Finding changed. Refresh and retry.',409)
-  const entry = { ...record.entry, ...('saved' in edit ? {saved:edit.saved} : {status:edit.status}) }
+  const change = 'saved' in edit ? {saved:edit.saved} : {status:edit.status}
+  const mutations = personal ? [
+    check('A',edit.id,record.rev),
+    put({pk:personal,sk:edit.id,rev:randomUUID(),revision:edit.revision,
+      ...personalState(previous,edit.revision),...change},previous?.rev ?? null)
+  ] : [put({...record,rev:randomUUID(),entry:{...record.entry,...change}},record.rev)]
   if (ticket.expires <= Date.now() || !await write([
-    check('U',user.email,user.rev),check('S',ticket.sk,ticket.rev),
-    put({...record,rev:randomUUID(),entry},record.rev)
+    check('U',user.email,user.rev),check('S',ticket.sk,ticket.rev),...mutations
   ])) return fail('Access or finding changed. Refresh and retry.',409)
   return Response.json({ok:true})
 }

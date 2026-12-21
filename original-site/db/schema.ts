@@ -1,4 +1,4 @@
-import {sqliteTable,text,integer} from "drizzle-orm/sqlite-core";
+import {sqliteTable,text,integer,primaryKey} from "drizzle-orm/sqlite-core";
 export const vault=sqliteTable("vault",{
  id:text("id").primaryKey(), salt:text("salt").notNull(), verifier:text("verifier").notNull(),
  temporary:integer("temporary").notNull(), expires:integer("expires").notNull(),
@@ -13,13 +13,22 @@ export const alerts=sqliteTable("alerts",{
  updated:integer("updated").notNull(), status:text("status").notNull(), saved:integer("saved").notNull(),
  baseline:integer("baseline").notNull()
 });
+// Public signups review the same research, with per-account review state.
+export const personalReviews=sqliteTable("personal_reviews",{
+ owner:text("owner").notNull(),
+ alertId:text("alert_id").notNull(),
+ revision:text("revision").notNull(),
+ status:text("status").notNull(),
+ saved:integer("saved").notNull()
+},t=>[primaryKey({columns:[t.owner,t.alertId]})]);
 export const runs=sqliteTable("runs",{
  id:text("id").primaryKey(), checked:integer("checked").notNull(), outcome:text("outcome").notNull(),
  catalog:text("catalog").notNull(), total:integer("total").notNull(), detail:text("detail").notNull(), count:integer("count").notNull()
 });
 
 // The original owner is pinned in runtime configuration and cannot be changed
-// via the roster. An invitation becomes a membership in the same row.
+// via the roster. The legacy email key holds either an invited email or a
+// unique lower-case signup handle, which never includes an @ character.
 export const members=sqliteTable("members",{
  email:text("email").primaryKey(),
  userId:text("user_id").unique(),

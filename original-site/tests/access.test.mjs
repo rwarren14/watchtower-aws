@@ -368,6 +368,174 @@ test('an existing analyst keeps their password and role after migrating to direc
   assert.equal(DB.prepare('SELECT COUNT(*) AS n FROM vault').first('n'), 1)
 })
 
+const register = (username, secret = password) => ({ action: 'register', username, password: secret })
+
+test('public signup signs in an Analyst, never issues an invitation and cannot grant admin access', async t => {
+  const { browser, signIn } = workspace(t)
+  const admin = await signIn()
+  const guest = browser(null)
+  const name = 'dns_ops-17'
+  const result = await guest.request('account', register('DNS_Ops-17'))
+  assert.equal(result.stage, 'ready')
+  assert.equal(result.username, name)
+  assert.ok(guest.cookie)
+  assert.deepEqual(await guest.request('account'), { stage:'ready', username:name, owner:false })
+  const feed = await guest.request('feed')
+  assert.equal(feed.role, 'analyst')
+  assert.equal(feed.owner, false)
+  assert.equal(feed.iocSender, '')
+  assert.equal(feed.personalReviews, true)
+  const record = find(await admin.request('users'), name)
+  assert.equal(record.selfRegistered, true)
+  assert.equal(record.status, 'active')
+  assert.equal(record.role, 'analyst')
+  await guest.deny('users', undefined, {}, 403)
+  await guest.deny('users', change(record, 'role', 'admin'), {}, 403)
+  await guest.deny('users', create('delegate@example.test', 'admin'), {}, 403)
+  for (const route of ['invitations', 'monitor']) {
+    await guest.deny(route, undefined, {}, 403)
+    await guest.deny(route, { action:'check' }, {}, 403)
+  }
+  for (const role of ['admin', 'viewer']) await admin.deny('users', change(record, 'role', role))
+  await admin.deny('users', change(record, 'send'))
+  const queue = await browser(null).request('invitations', undefined, serviceHeaders('invitations'))
+  assert.deepEqual(queue.invites, [])
+  const disabled = find(await admin.request('users', change(record, 'disable')), name)
+  assert.equal(disabled.status, 'disabled')
+  await guest.deny('feed')
+  const credentials = { action:'login', username:name, password }
+  await browser(null).deny('account', credentials)
+  await browser(null).deny('account', register(name), {}, 409)
+  const restored = find(await admin.request('users', change(disabled, 'restore')), name)
+  assert.equal(restored.status, 'active')
+  assert.equal(restored.role, 'analyst')
+  await guest.deny('feed')
+  await guest.request('account', credentials)
+  assert.equal((await guest.request('feed')).role, 'analyst')
+})
+
+test('self-registered Analysts review and bookmark independently of other Analysts and the shared team queue', async t => {
+  const { browser, signIn, DB } = workspace(t)
+  const admin = await signIn()
+  const first = browser(null)
+  const second = browser(null)
+  const expectReview = async (user, status, saved) => {
+    const [item] = (await user.request('feed')).alerts
+    assert.equal(item.status, status)
+    assert.equal(item.saved, saved)
+  }
+  await first.request('account', register('first-analyst'))
+  await first.request('feed', { ...sample, status:'In review' })
+  await first.request('feed', { ...sample, saved:true })
+  await expectReview(first, 'In review', true)
+  await expectReview(admin, 'New', false)
+  await admin.request('feed', { ...sample, status:'Reviewed' })
+  await admin.request('feed', { ...sample, saved:true })
+  await second.request('account', register('second-analyst'))
+  await expectReview(second, 'New', false)
+  await second.request('feed', { ...sample, status:'Reviewed' })
+  await first.request('feed', { ...sample, saved:false })
+  await expectReview(admin, 'Reviewed', true)
+  await expectReview(first, 'In review', false)
+  await expectReview(second, 'Reviewed', false)
+  await second.deny('feed', { ...sample, revision:'old', status:'New' }, {}, 409)
+  await expectReview(second, 'Reviewed', false)
+  await second.request('feed', { ...sample, saved:true })
+  DB.prepare("UPDATE alerts SET revision='v2',status='New' WHERE id='example'").run()
+  await expectReview(first, 'New', false)
+  await expectReview(second, 'New', true)
+  await first.request('feed', { ...sample, revision:'v2', saved:true })
+  await expectReview(first, 'New', true)
+  await second.request('feed', { ...sample, revision:'v2', status:'In review' })
+  await expectReview(second, 'In review', true)
+  await expectReview(admin, 'New', true)
+})
+
+test('a signed-out owner can use a public account without inheriting owner privileges', async t => {
+  const { signIn } = workspace(t)
+  const owner = await signIn()
+  await owner.request('account', { action:'logout' })
+  await owner.request('account', register('researcher'))
+  assert.equal((await owner.request('feed')).role, 'analyst')
+  await owner.deny('users')
+  await owner.request('account', { action:'logout' })
+  await owner.request('account', { action:'login', username:'researcher', password })
+  assert.equal((await owner.request('account')).owner, false)
+  await owner.deny('users')
+  await owner.request('account', { action:'logout' })
+  await owner.request('account', { action:'login', username:login, password })
+  assert.equal((await owner.request('feed')).role, 'admin')
+})
+
+test('signup rejects email impersonation, reserved names, privilege fields and weak passwords without partial writes', async t => {
+  const { browser, DB, signIn, deliver } = workspace(t)
+  const admin = await signIn()
+  const email = 'invited@example.test'
+  const draft = find(await admin.request('users', create(email, 'viewer')), email)
+  const invite = await deliver(await send(admin, draft))
+  const guest = browser(null)
+  const valid = register('observer')
+  for (const username of [login, admin.email, email, 'new@example.test', 'ADMIN', 'Owner', 'system',
+    'watchtower', 'support', 'abc', 'a'.repeat(33), '1ops', 'a b c', 'a.b.c', 'abçd', null]) {
+    await guest.deny('account', register(username), {}, 400)
+  }
+  for (const extra of [{ role:'admin' }, { role:'analyst' }, { isAdmin:true }, { owner:true },
+    { email }, { token:invite.token }, { password:'x'.repeat(14) }, { password:'x'.repeat(257) },
+    { password:' '.repeat(16) }, { username:'LongUserNameHere', password:'longusernamehere' }]) {
+    await guest.deny('account', { ...valid, ...extra }, {}, 400)
+  }
+  for (const headers of [{ Origin:'https://other.example.test' }, { 'X-Watch':null }, { 'Sec-Fetch-Site':'cross-site' }]) {
+    await guest.deny('account', valid, headers, 403)
+  }
+  assert.equal(guest.cookie, '')
+  for (const table of ['members', 'vault', 'sessions']) {
+    assert.equal(DB.prepare('SELECT COUNT(*) AS n FROM ' + table).first('n'), 1, table)
+  }
+  await guest.accept(invite)
+  assert.equal((await guest.request('feed')).role, 'viewer')
+})
+
+test('case-insensitive names are unique, returning users can sign in, password rotation invalidates old sessions', async t => {
+  const { browser, DB } = workspace(t)
+  const first = browser(null)
+  const second = browser(null)
+  const credentials = { action:'login', username:'TeAm', password }
+  const replacement = 'different synthetic password'
+  await first.request('account', register('team'))
+  await second.deny('account', register('TEAM', replacement), {}, 409)
+  assert.equal(second.cookie, '')
+  await second.deny('feed')
+  for (const table of ['members', 'vault', 'sessions']) {
+    const rows = DB.prepare('SELECT * FROM ' + table).all().results
+    assert.equal(rows.length, 1)
+    assert.equal(JSON.stringify(rows).includes(password), false)
+  }
+  await second.deny('account', { ...credentials, password:replacement }, {}, 403)
+  await second.request('account', credentials)
+  await first.request('account', { action:'change', current:password, password:replacement })
+  await second.deny('feed')
+  await first.request('account', { action:'logout' })
+  await first.deny('feed')
+  await first.deny('account', credentials, {}, 403)
+  await first.request('account', { ...credentials, password:replacement })
+  assert.equal((await first.request('feed')).role, 'analyst')
+})
+
+test('registration limits each address to five attempts per hour without blocking returning users', async t => {
+  t.mock.timers.enable({ apis:['Date'], now:Date.now() })
+  const { browser, DB } = workspace(t)
+  const address = { 'CF-Connecting-IP':'192.0.2.18' }
+  for (let i=0; i<5; i++) await browser(null).request('account', register('user' + i), address)
+  await browser(null).deny('account', register('user5'), address, 429)
+  await browser(null).request('account', { action:'login', username:'user0', password }, address)
+  await browser(null).request('account', register('user6'), { 'CF-Connecting-IP':'192.0.2.19' })
+  assert.doesNotMatch(JSON.stringify(DB.prepare('SELECT * FROM auth_limits').all()), /192\.0\.2\./)
+  t.mock.timers.tick(3599999)
+  await browser(null).deny('account', register('user5'), address, 429)
+  t.mock.timers.tick(1)
+  await browser(null).request('account', register('user5'), address)
+})
+
 test('public sign-in limits each client address to 30 attempts per five minutes', async t => {
   t.mock.timers.enable({ apis: ['Date'], now: Date.now() })
   const { browser, DB } = workspace(t)

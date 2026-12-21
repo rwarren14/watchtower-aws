@@ -5,6 +5,12 @@ import { check, get, list, put, remove, write, type Row } from './store.ts'
 
 const role = z.enum(['viewer', 'analyst', 'admin'])
 const address = z.string().trim().toLowerCase().min(3).refine(validRecipient)
+// Handles and invited email addresses occupy disjoint account namespaces.
+const handle = z.string().trim().regex(/^[A-Za-z][A-Za-z0-9_-]{3,31}$/).toLowerCase()
+const loginName = z.union([handle, address])
+const reserved = new Set(['admin', 'administrator', 'owner', 'root', 'system', 'watchtower',
+  'support', 'moderator', 'security', 'helpdesk'])
+const canRegister = () => process.env.ALLOW_PUBLIC_SIGNUP === 'true'
 const version = z.string().regex(/^[a-f0-9]{32}$/)
 const nonce = z.string().regex(/^[a-f0-9]{64}$/)
 const minute = 60_000
@@ -24,7 +30,7 @@ function respond(data: object, status = 200, token?: string) {
 const fail = (error: string, status = 400) => respond({ error }, status)
 const stale = () => fail('This account changed. Refresh and try again.', 409)
 const invalid = () => fail('Invitation unavailable. Ask an admin for a new link.', 410)
-const denied = () => fail('Unable to sign in. Check your email and password or try again later.', 403)
+const denied = () => fail('Unable to sign in. Check your username or email and password, or try again later.', 403)
 const throttled = () => fail('Too many attempts. Please try again later.', 429)
 
 type User = {
@@ -32,11 +38,18 @@ type User = {
   role: z.infer<typeof role>
   rev: string
   owner: boolean
+  selfRegistered: boolean
 }
 const ownerEmail = () => address.parse(process.env.OWNER_EMAIL)
 function principal(row?: Row): User | null {
   if (!row?.active || row.disabled || !role.safeParse(row.role).success) return null
-  return { email: row.sk, role: row.role, rev: row.rev, owner: row.owner === true }
+  const selfRegistered = row.delivery === 'self'
+  // Reject inconsistent records on every session lookup, including valid
+  // sessions issued before an account was disabled or altered.
+  if (selfRegistered) {
+    if (row.role !== 'analyst' || row.owner !== false || !handle.safeParse(row.sk).success) return null
+  } else if (!address.safeParse(row.sk).success) return null
+  return { email: row.sk, role: row.role, rev: row.rev, owner: row.owner === true, selfRegistered }
 }
 
 // Version-bound sessions are immediately invalidated by role, status or password changes.
@@ -78,11 +91,11 @@ async function makeCredential(email: string, password: string) {
 }
 
 type Mutation = ReturnType<typeof put> | ReturnType<typeof check> | ReturnType<typeof remove>
-async function signIn(row: Row, mutations: Mutation[]) {
+async function signIn(row: Row, mutations: Mutation[], conflict = stale) {
   const token = secret()
   const expires = Date.now() + sessionMs
   const ticket = { pk: 'S', sk: hash(token), rev: revision(), email: row.sk, version: row.rev, expires, ttl: ttl(expires) }
-  if (!await write([...mutations, put(ticket, null)])) return stale()
+  if (!await write([...mutations, put(ticket, null)])) return conflict()
   return respond({ stage: 'ready', username: row.sk, owner: row.owner === true }, 200, token)
 }
 
@@ -138,20 +151,27 @@ const password = z.string().max(256)
 const actions = z.discriminatedUnion('action', [
   z.object({ action: z.literal('inspect'), token: nonce }).strict(),
   z.object({ action: z.literal('accept'), token: nonce, password }).strict(),
-  z.object({ action: z.literal('login'), username: address, password }).strict(),
+  z.object({ action: z.literal('register'), username: handle, password }).strict(),
+  z.object({ action: z.literal('login'), username: loginName, password }).strict(),
   z.object({ action: z.literal('change'), current: password, password, confirm: password.optional() }).strict(),
   z.object({ action: z.literal('logout') }).strict()
 ])
-const policy = () => fail('Choose at least 15 characters and a password different from your email.')
+const policy = () => fail('Choose a password with 15–256 characters that differs from your username or email.')
 
 export async function account(req: Request, ip: string): Promise<Response> {
   if (req.method === 'GET') {
     const user = await authenticate(req)
     return respond(user ? { stage: 'ready', username: user.email, owner: user.owner } :
-      { stage: 'login', username: '', owner: false })
+      { stage: 'login', username: '', owner: false, canRegister: canRegister() })
   }
   if (req.method !== 'POST') return fail('Method unavailable.', 405)
-  const decoded = actions.safeParse(await req.json().catch(() => null))
+  const body = await req.json().catch(() => null)
+  if (body?.action === 'register') {
+    if (!canRegister()) return fail('Public registration is closed.', 403)
+    if (await session(req)) return fail('Sign out before creating another account.', 403)
+    if (!await reserve('register:' + ip, 5, 60 * minute)) return throttled()
+  }
+  const decoded = actions.safeParse(body)
   if (!decoded.success) return fail('Invalid account request.')
   const input = decoded.data
   if (input.action === 'logout') {
@@ -159,13 +179,26 @@ export async function account(req: Request, ip: string): Promise<Response> {
     if (live) await write([remove('S', live.ticket.sk, live.ticket.rev)])
     return respond({ stage: 'login' }, 200, '')
   }
+  if (input.action === 'register') {
+    const { username, password } = input
+    if (reserved.has(username)) return fail('Please choose a different username.')
+    if (!acceptable(username, password)) return policy()
+    const saved = await makeCredential(username, password)
+    const now = Date.now()
+    const row = { pk: 'U', sk: username, rev: revision(), owner: false, role: 'analyst',
+      active: true, disabled: false, delivery: 'self', expires: null, created: now, changed: now }
+    // Only a new username can commit all three rows. A duplicate or racing
+    // request never replaces an existing password or creates a session.
+    return signIn(row, [put(row, null), put(saved, null)],
+      () => fail('That username is unavailable. Try another one or sign in.', 409))
+  }
   if (!await reserve('ip:' + ip, 30, 5 * minute)) return throttled()
   if (input.action === 'inspect' || input.action === 'accept') {
     const digest = hash(input.token)
     const grant = await get('I', digest)
     if (!grant || grant.expires <= Date.now()) return invalid()
     const row = await get('U', grant.email)
-    if (!row || row.active || row.disabled || row.delivery !== 'sent' || row.expires <= Date.now() ||
+    if (!row || !address.safeParse(row.sk).success || row.active || row.disabled || row.delivery !== 'sent' || row.expires <= Date.now() ||
         row.digest !== digest || !role.safeParse(row.role).success) return invalid()
     if (input.action === 'inspect') return respond({ stage: 'invite', username: row.sk, role: row.role, expires: row.expires })
     if (!acceptable(row.sk, input.password)) return policy()
@@ -201,7 +234,8 @@ export async function account(req: Request, ip: string): Promise<Response> {
 const commands = z.union([
   z.object({ action: z.literal('create'), email: address, role }).strict(),
   z.object({ action: z.literal('role'), email: address, version, role }).strict(),
-  z.object({ action: z.enum(['send', 'revoke', 'renew', 'disable', 'restore']), email: address, version }).strict()
+  z.object({ action: z.enum(['send', 'revoke', 'renew']), email: address, version }).strict(),
+  z.object({ action: z.enum(['disable', 'restore']), email: loginName, version }).strict()
 ])
 
 async function roster(actor: User) {
@@ -210,7 +244,7 @@ async function roster(actor: User) {
     .map(row => ({
       email: row.sk, role: row.role, version: row.rev, self: row.sk === actor.email, owner: row.owner,
       status: row.active ? (row.disabled ? 'disabled' : 'active') : (row.expires > Date.now() ? 'pending' : 'expired'),
-      delivery: row.delivery, sentAt: row.sentAt, issue: row.issue, expires: row.expires
+      selfRegistered: row.delivery === 'self', delivery: row.delivery, sentAt: row.sentAt, issue: row.issue, expires: row.expires
     }))
   return respond({ users, lastCheck: heartbeat?.checked ?? null, sender: process.env.SENDER_EMAIL })
 }
@@ -228,6 +262,8 @@ export async function users(req: Request): Promise<Response> {
   if (email === user.email || email === ownerEmail()) return fail('The owner and your own account are protected.', 403)
   const target = await get('U', email)
   if (target?.owner) return fail('The owner is protected.', 403)
+  if (target?.delivery === 'self' && action !== 'disable' && action !== 'restore')
+    return fail('Public accounts are limited to the Analyst role.', 403)
 
   const now = Date.now()
   const change = { changed: now, changedBy: user.email, rev: revision() }

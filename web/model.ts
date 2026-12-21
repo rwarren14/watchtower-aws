@@ -12,5 +12,5 @@ export type Finding={
 export type Entry=Finding & {status:Review; saved:boolean; updated:number; revision:string; baseline:boolean}
 export type Lead={title:string;url:string;published:string}
 export type Run={id:string;checked:number;outcome:'Complete'|'Partial'|'Baseline';catalog:string;total:number;detail:string;count:number;leads?:Lead[]}
-export type Feed={role?:Role;owner?:boolean;iocSender:string;alerts:Entry[];runs:Run[];lastComplete:number|null}
+export type Feed={role?:Role;owner?:boolean;personalReviews?:boolean;iocSender:string;alerts:Entry[];runs:Run[];lastComplete:number|null}
 export const defang=(s:string)=>s.replaceAll('.','[.]')

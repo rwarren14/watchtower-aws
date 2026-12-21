@@ -61,6 +61,12 @@ test('DynamoDB retention, partition scoping and sender isolation', () => {
           assert.equal(s.Resource, 'Records.Arn')
           assert.equal(s.Condition.Null['dynamodb:LeadingKeys'], 'false')
           assert.match(action, /^dynamodb:(GetItem|Query|PutItem|DeleteItem|ConditionCheckItem)$/)
+          if (s.Condition['ForAllValues:StringLike']) {
+            assert.equal(f, 'Api')
+            assert.deepEqual(s.Condition['ForAllValues:StringLike']['dynamodb:LeadingKeys'], ['P#*'])
+            assert.match(action, /^dynamodb:(GetItem|Query|PutItem)$/)
+            continue
+          }
           for (const key of s.Condition['ForAllValues:StringEquals']['dynamodb:LeadingKeys']) {
             granted.add(key)
             if (f === 'Api' && ['H', 'M', 'D'].includes(key)) {
@@ -85,5 +91,18 @@ test('DynamoDB retention, partition scoping and sender isolation', () => {
     assert.ok(pattern.test('name+test@example.org'))
     assert.ok(!pattern.test('Name@example.org'))
     assert.ok(!pattern.test('a@b.example,other@example.org'))
+  }
+})
+
+test('only the API can opt into public signup and store personal reviews', () => {
+  assert.equal(params.AllowPublicSignup.Default, 'false')
+  assert.deepEqual(params.AllowPublicSignup.AllowedValues, ['true', 'false'])
+  assert.equal(globals.Function.Environment.Variables.ALLOW_PUBLIC_SIGNUP, undefined)
+  for (const f of functions) {
+    const setting = r[f].Properties.Environment?.Variables?.ALLOW_PUBLIC_SIGNUP
+    assert.equal(setting, f === 'Api' ? 'AllowPublicSignup' : undefined)
+    const reviewOps = statements(f).filter(s=>s.Condition?.['ForAllValues:StringLike']?.['dynamodb:LeadingKeys']?.includes('P#*'))
+    assert.deepEqual(reviewOps.flatMap(s=>s.Action).sort(), f === 'Api' ?
+      ['dynamodb:GetItem','dynamodb:PutItem','dynamodb:Query'] : [])
   }
 })

@@ -43,10 +43,12 @@ The template defaults both schedules to enabled. Start with both off. The follow
 ```bash
 MONITORING=false
 DELIVERY=false
+PUBLIC_SIGNUP=false
 aws cloudformation deploy --template-file dist/packaged.yaml \
   --stack-name "$STACK" --capabilities CAPABILITY_IAM \
   --parameter-overrides OwnerEmail="$OWNER" SenderEmail="$SENDER" \
     EnableMonitoring="$MONITORING" EnableDelivery="$DELIVERY" \
+    AllowPublicSignup="$PUBLIC_SIGNUP" \
   --no-execute-changeset
 ```
 
@@ -93,6 +95,18 @@ PY
 
 Open the URL locally within 15 minutes and choose a unique password of at least 15 characters. Sign out, then sign back in with the owner email and password. Clear the link from terminal scrollback and the clipboard. If an unused link expires, repeat the invocation. Active owners cannot be reinitialized. Keep the owner address stable. There is no automatic owner password recovery or MFA. Protect the password in an approved password manager and define a recovery process before production use.
 
+## Public Analyst registration
+
+The AWS template defaults to `AllowPublicSignup=false`. To match the hosted signup flow, set `PUBLIC_SIGNUP=true` in the deployment example and submit a new change set with the intended schedule settings. This sets `ALLOW_PUBLIC_SIGNUP=true` for the API. Preserve the chosen value on subsequent deployments. The local preview enables signup independently.
+
+**Check the audience first.** Anyone can then create an account, see the findings and monitor history, and export indicators. Use only material appropriate for that audience. Keep private telemetry out of the feed. Monitor account growth, throttles, read volume and costs.
+
+- A username starts with an ASCII letter and contains 4–32 letters, digits, underscores or hyphens. It is case-insensitive. Choose a unique 15–256 character password and save it securely. Registration signs the user in immediately. It requires no invitation, mailbox or ChatGPT account and provides no email password reset.
+- Every public account is permanently an Analyst. The app offers no way to request admin privileges. Admins can disable or restore the account in **Users**. Disabling signup alone leaves existing logins and sessions active.
+- The API stores personal status and bookmarks in the existing DynamoDB table under `P#<handle>`. Invited members retain the shared team queue. Updated findings return to **New** while keeping bookmarks. Self-registered Analysts can supply a sender for a local email draft. Signup queues no SES mail.
+
+In development, test with separate browser profiles for the owner and two public Analysts. On a populated feed, save and review a finding in one Analyst profile. Confirm the other Analyst and owner see no change. Verify the new Analyst cannot open **Users**. Disable that account as the owner, confirm the previous session loses access, then restore it and verify a fresh sign-in is required. Set `PUBLIC_SIGNUP=false` and redeploy to verify that existing accounts can sign in while new registrations are closed.
+
 ## Enable and verify routine operation
 
 1. Optionally create an [SNS subscription](https://docs.aws.amazon.com/sns/latest/dg/sns-email-notifications.html) on `AlertTopicArn` for an authorized endpoint. An email subscription sends a confirmation request. Have the recipient confirm it. Without subscriptions the dashboard still updates, but notices have no subscribers. Treat SNS delivery as at least once and deduplicate monitor notices by run ID.
@@ -104,6 +118,7 @@ Review Lambda invocation, error, throttle and duration metrics, API Gateway 5xx 
 
 ## Rollback, recovery and shutdown
 
-- **Bad release.** Review stack events and let CloudFormation finish any automatic rollback. To undo a completed release, stage the last known good packaged template with compatible parameters and review its change set. An application rollback does not rewind data.
+- **Bad release.** Review stack events and let CloudFormation finish any automatic rollback. Prefer a forward fix that preserves review isolation. An application rollback leaves stored records intact.
+- **Downgrade before 1.1.0.** Older handlers lack the personal review boundary. Before switching versions, restrict traffic and turn off signup. Use the current admin interface to disable every self-registered account, invalidating its sessions. Confirm that old sessions and fresh logins fail. Review the target version against an isolated copy of the roster and review data before restoring traffic. Keep these accounts disabled until a compatible version is running.
 - **Data recovery.** Suspend schedules, restrict access and quiesce writes. If the retained table is intact, preserve its name and ARN. For corruption, [restore to a new table](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/PointInTimeRecovery.Tutorial.html) at a verified healthy timestamp. Validate in isolation. Recheck encryption, TTL on `ttl`, backups, role permissions and account state. Invalidate restored sessions and activation grants, reconcile disabled users, password changes, queued mail and pending SNS notices before reconnecting. Plan a reviewed CloudFormation import or a template change to bind all four functions and policies to the correct table. The supplied template creates its own table and cannot adopt a restored one by changing an output. Recheck access and history before reenabling schedules.
 - **Shutdown.** Disable both rules, wait for active work to finish, record `TableName`, and preserve required backups, logs and release artifacts. After separate approval delete the stack through CloudFormation. `Records` is retained on deletion or replacement. A fresh deployment creates a fresh table. Retained tables, backups, uploaded code, external subscriptions and the preexisting artifact bucket require separate review and may continue to incur costs.

@@ -1,6 +1,12 @@
 # Watchtower hosted application source
 
-This directory contains the application code from the original hosted Watchtower release, preserved for review and comparison with the standalone AWS implementation. For a working local instance, use the [root quick start](../README.md#run-in-vs-code).
+This directory contains the sanitized source of hosted Watchtower version 6 for comparison with the standalone AWS implementation. For a working local instance, use the [root quick start](../README.md#run-in-vs-code).
+
+## Public signup and team access
+
+Hosted Watchtower lets visitors create a username and sign in immediately as an Analyst. The server rejects role requests. Self-registered Analysts see the same research as the invited team and keep their own bookmarks and review status. Admins can disable or restore these accounts. See [hosted account access](ACCESS.md) for the full rules.
+
+The [personal reviews migration](drizzle/0004_personal_reviews.sql) adds a D1 table keyed by user and finding. Existing invited accounts retain the shared review queue. AWS uses DynamoDB for reviews and controls new registrations with `ALLOW_PUBLIC_SIGNUP`. The AWS owner uses a one-time bootstrap link.
 
 | Area | Original implementation | AWS implementation |
 | --- | --- | --- |
@@ -15,10 +21,10 @@ This directory contains the application code from the original hosted Watchtower
 
 ## Host dependencies
 
-The original app uses a Next-compatible React runtime on Cloudflare Workers, a D1 binding named DB, Drizzle, Zod and Lucide. Its original owner access relies on a trusted hosting proxy that verifies identity, strips spoofed identity headers and handles the owner sign-in route. Other members use invitation links and email credentials. The two service routes rely on external authorized job runners. Do not expose those routes behind an untrusted proxy. The [shared SVGs](../web/public/) are identical to the original assets.
+The hosted app uses a Next-compatible React runtime on Cloudflare Workers, a D1 binding named DB, Drizzle, Zod and Lucide. The owner relies on a trusted hosting proxy that verifies identity, strips spoofed identity headers and handles the owner sign-in route. Invited members sign in with their email and password after accepting the invitation. Public accounts use a username and password. The two service routes rely on external authorized job runners. Do not expose those routes behind an untrusted proxy. The [shared SVGs](../web/public/) are identical to the original assets.
 
 The public copy derives the owner's avatar initials from the current login and takes the sender from WATCH_INVITE_SENDER with a fallback to the configured login. [Cloudflare environment types](cloudflare-env.d.ts) list names only. No project identifiers, hosting credentials, runtime state, database contents or private job configuration are shipped. This directory is excluded from the AWS Lambda bundles.
 
-## Test original access behavior
+## Test the hosted source
 
-After running `npm ci` from the repository root, run `npm run test:original`. The tests exercise the original route handlers and migrations with a simulated hosting identity and an in-memory SQLite database. They need no cloud services or delivery credentials.
+After running `npm ci` from the repository root, run `npm run test:original`. The tests exercise the route handlers, SQL migrations, personal reviews and IOC draft generation using simulated identities and an in-memory SQLite database. They need no cloud services or delivery credentials.

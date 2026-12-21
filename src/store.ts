@@ -26,25 +26,29 @@ export async function get(pk: string, sk: string): Promise<Row | undefined> {
 }
 
 // An AWS query can stop after one MiB, before the requested item count.
-export async function page(pk: string, cursor?: string, limit = 100, descending = false) {
+type Bounds = readonly [first: string, last: string]
+export async function page(pk: string, cursor?: string, limit = 100, descending = false, bounds?: Bounds) {
   if (offline()) {
-    const rows = [...memory.values()].filter(r => r.pk === pk && (!cursor || (descending ? r.sk < cursor : r.sk > cursor)))
+    const rows = [...memory.values()].filter(r => r.pk === pk &&
+      (!bounds || (r.sk >= bounds[0] && r.sk <= bounds[1])) &&
+      (!cursor || (descending ? r.sk < cursor : r.sk > cursor)))
       .sort((a,b) => (a.sk < b.sk ? -1 : 1) * (descending ? -1 : 1))
     return { rows: structuredClone(rows.slice(0,limit)), next: rows.length > limit ? rows[limit-1].sk : undefined }
   }
   const result = await db().send(new QueryCommand({
     TableName: process.env.TABLE_NAME, ConsistentRead: true, Limit: limit, ScanIndexForward: !descending,
-    KeyConditionExpression: 'pk = :pk', ExpressionAttributeValues: { ':pk': pk },
+    KeyConditionExpression: bounds ? 'pk = :pk AND sk BETWEEN :lo AND :hi' : 'pk = :pk',
+    ExpressionAttributeValues: bounds ? { ':pk': pk, ':lo': bounds[0], ':hi': bounds[1] } : { ':pk': pk },
     ExclusiveStartKey: cursor ? { pk, sk: cursor } : undefined
   }))
   return { rows: (result.Items ?? []) as Row[], next: result.LastEvaluatedKey?.sk as string | undefined }
 }
 
-export async function list(pk: string, limit = Infinity, descending = false) {
+export async function list(pk: string, limit = Infinity, descending = false, bounds?: Bounds) {
   const items: Row[] = []
   let cursor: string | undefined
   do {
-    const result = await page(pk, cursor, Math.min(100, limit-items.length), descending)
+    const result = await page(pk, cursor, Math.min(100, limit-items.length), descending, bounds)
     items.push(...result.rows)
     cursor = result.next
   } while (cursor && items.length < limit)

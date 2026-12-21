@@ -39,17 +39,23 @@ export const ownerLogin=()=>env.WATCH_LOGIN||(import.meta.env.DEV?'preview@examp
 export const reservedEmail=(email:string)=>[ownerLogin(),env.WATCH_OWNER_EMAIL].some(e=>e?.trim().toLowerCase()===email)
 export const inviteSender=env.WATCH_INVITE_SENDER || ownerLogin()
 export function sender(c:{owner:boolean;username:string}){
- return c.owner?inviteSender:c.username
+ return c.owner?inviteSender:c.username.includes('@')?c.username:''
 }
 
+// Invitation addresses and public logins occupy disjoint namespaces. A
+// handle is never a verified contact address or an invitation destination.
+export const validHandle=(s:string)=>/^[a-z][a-z0-9_-]{3,31}$/.test(s)
+export const selfRegistered=(m:Member|null)=>m?.delivery==='self'
 export function activeMember(m:Member|null):m is Member & {user_id:string}{
- return !!m?.user_id&&!m.disabled&&!reservedEmail(m.email)&&['viewer','analyst','admin'].includes(m.role)
+ if(!m?.user_id||m.disabled||reservedEmail(m.email))return false
+ if(selfRegistered(m))return m.user_id.startsWith('self_')&&validHandle(m.email)&&m.role==='analyst'
+ return m.email.includes('@')&&!m.user_id.startsWith('self_')&&['viewer','analyst','admin'].includes(m.role)
 }
 export async function context(req:Request){
  const now=Date.now()
  const key=req.headers.get('cookie')?.match(/(?:^|;\s*)__Host-watch=([0-9a-f]{64})(?:;|$)/)?.[1]||''
  const proof=key?await digest(key):''
- // Resolve an invited member solely through a live Watchtower session.
+ // Resolve members solely through a live Watchtower session.
  // The owner has no roster row and must also pass the platform identity check.
  if(proof){
   const m=await db().prepare(`SELECT m.* FROM sessions s
@@ -91,4 +97,4 @@ export function session(id:string,key:string,version:string,ttl:number,scope:Sta
  const check=memberVersion?' AND EXISTS (SELECT 1 FROM members WHERE user_id=? AND version=? AND disabled=0)':''
  return db().prepare('INSERT INTO sessions (proof,owner,scope,expires,version) SELECT ?,?,?,?,? WHERE EXISTS (SELECT 1 FROM vault WHERE id=? AND salt=?)'+check).bind(key,id,scope,Date.now()+1000*ttl,version,id,version,...(memberVersion?[id,memberVersion]:[]))
 }
-export const needsIdentity=()=>fail('Sign in to Watchtower or use the link in your invitation.',401)
+export const needsIdentity=()=>fail('Sign in or create a Watchtower account.',401)

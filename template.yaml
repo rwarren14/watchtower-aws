@@ -1,6 +1,6 @@
 AWSTemplateFormatVersion: '2010-09-09'
 Transform: AWS::Serverless-2016-10-31
-Description: Watchtower DNS intelligence, invite-only web app and separate scheduled workers.
+Description: Watchtower DNS intelligence, optional public Analyst signup and separate scheduled workers.
 
 Parameters:
   OwnerEmail:
@@ -13,6 +13,11 @@ Parameters:
     Description: Exact lowercase SES email identity already verified in this Region for invitation delivery.
     MaxLength: 254
     AllowedPattern: '^(?!\.)(?!.*\.\.)(?!.*\.@)[a-z0-9_.+''-]{1,64}@(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$'
+  AllowPublicSignup:
+    Type: String
+    Description: Allow visitors to register as Analysts and read the research feed. Existing sign-ins are independent.
+    Default: 'false'
+    AllowedValues: ['true', 'false']
   EnableMonitoring:
     Type: String
     Default: 'true'
@@ -126,7 +131,7 @@ Resources:
 
   # Separate roles protect credentials and restrict each function to its partitions.
   # U users, S credentials and sessions, I invitations, R rate limits, D dispatch metadata.
-  # A findings, H history and M monitor state.
+  # A findings, H history and M monitor state. P#<handle> is per-account review state.
   ApiLogs:
     Type: AWS::Logs::LogGroup
     Properties:
@@ -156,6 +161,13 @@ Resources:
                   ForAllValues:StringEquals:
                     dynamodb:LeadingKeys: [U, S, I, R, D, A, H, M]
               - Effect: Allow
+                Action: [dynamodb:GetItem, dynamodb:Query, dynamodb:PutItem]
+                Resource: !GetAtt Records.Arn
+                Condition:
+                  'Null': { 'dynamodb:LeadingKeys': 'false' }
+                  ForAllValues:StringLike:
+                    dynamodb:LeadingKeys: ['P#*']
+              - Effect: Allow
                 Action: [dynamodb:PutItem]
                 Resource: !GetAtt Records.Arn
                 Condition:
@@ -182,6 +194,9 @@ Resources:
       CodeUri: dist/api/
       Timeout: 25
       Role: !GetAtt ApiRole.Arn
+      Environment:
+        Variables:
+          ALLOW_PUBLIC_SIGNUP: !Ref AllowPublicSignup
       LoggingConfig:
         LogGroup: !Ref ApiLogs
   ApiErrors:

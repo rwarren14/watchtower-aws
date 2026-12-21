@@ -55,3 +55,55 @@ test('HTTP API cookies, role restrictions, pagination, conditional review and lo
   assert.equal((await invoke('/api/account',owner,{action:'logout'})).statusCode,200)
   assert.equal((await invoke('/api/feed',owner)).statusCode,401)
 })
+
+test('self-registered Analysts have independent review state on each feed page and each revision', async t => {
+  process.env.ALLOW_PUBLIC_SIGNUP='true'
+  t.after(()=>{delete process.env.ALLOW_PUBLIC_SIGNUP})
+  const signup=async (username:string)=>{
+    const input={action:'register',username,password:randomBytes(18).toString('hex')}
+    const res=await invoke('/api/account',undefined,input)
+    assert.equal(res.statusCode,200)
+    return res.cookies![0].split(';')[0]
+  }
+  const one=await signup('first_reader')
+  const two=await signup('reader-two')
+  const id='zz-private'
+  const entry={id,revision:'r1',saved:true,status:'Reviewed'}
+  const seed=(sk:string)=>put({pk:'A',sk,rev:'t1',entry:{...entry,id:sk}},null)
+  // Force a second page even when this test runs by itself.
+  assert.ok(await write(Array.from({length:100},(_,i)=>seed('t'+String(i).padStart(3,'0')))))
+  assert.ok(await write([seed(id)]))
+  const read=async(cookie:string)=>{
+    let cursor=''
+    do {
+      const result=await invoke('/api/feed'+(cursor?'?cursor='+cursor:''),cookie)
+      assert.equal(result.statusCode,200)
+      const page=JSON.parse(result.body!)
+      assert.equal(page.role,'analyst')
+      assert.equal(page.iocSender,'')
+      assert.equal(page.personalReviews,true)
+      const match=page.alerts.find((r:typeof entry)=>r.id===id)
+      if(match){assert.ok(cursor);return match}
+      cursor=page.next
+    }while(cursor)
+    assert.fail('Finding missing')
+  }
+  const edit={id,revision:'r1'}
+  const save={...edit,saved:true}
+  assert.deepEqual(await read(one),{...edit,status:'New',saved:false})
+  assert.equal((await invoke('/api/feed',one,{...save,owner:'reader-two'})).statusCode,400)
+  assert.equal((await invoke('/api/feed',one,save)).statusCode,200)
+  assert.equal((await invoke('/api/feed',one,{...edit,status:'In review'})).statusCode,200)
+  assert.deepEqual(await read(one),{...save,status:'In review'})
+  assert.deepEqual(await read(two),{...edit,saved:false,status:'New'})
+  assert.equal((await invoke('/api/feed',two,{...edit,status:'Reviewed'})).statusCode,200)
+  assert.deepEqual(await read(two),{...edit,saved:false,status:'Reviewed'})
+  assert.deepEqual((await get('A',id))?.entry,entry)
+  assert.ok(await write([put({pk:'A',sk:id,rev:'t2',entry:{...entry,revision:'r2',saved:false}},'t1')]))
+  assert.equal((await invoke('/api/feed',one,save)).statusCode,409)
+  assert.deepEqual(await read(one),{id,revision:'r2',status:'New',saved:true})
+  assert.deepEqual(await read(two),{id,revision:'r2',status:'New',saved:false})
+  assert.equal((await invoke('/api/feed',one,{id,revision:'r2',saved:false})).statusCode,200)
+  assert.deepEqual(await read(one),{id,revision:'r2',status:'New',saved:false})
+  assert.equal((await get('A',id))?.rev,'t2')
+})

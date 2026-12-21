@@ -17,9 +17,10 @@ type User = {
   status: 'pending' | 'expired' | 'active' | 'disabled'
   owner: boolean
   self: boolean
+  selfRegistered?: boolean
   expires: number | null
   version: string
-  delivery?: 'draft' | 'queued' | 'sending' | 'sent' | 'failed'
+  delivery?: 'draft' | 'queued' | 'sending' | 'sent' | 'failed' | 'self'
   issue?: string | null
   sentAt?: number | null
 }
@@ -64,7 +65,7 @@ function buttonLabel(action: Action, user?: User) {
 }
 
 function Delivery({user}: {user: User}) {
-  const labels = {draft: 'Not sent', queued: 'Queued', sending: 'Sending…', sent: 'Sent', failed: 'Delivery failed'}
+  const labels = {draft: 'Not sent', queued: 'Queued', sending: 'Sending…', sent: 'Sent', failed: 'Delivery failed', self: 'Self-registered'}
   return <small className={user.delivery === 'failed' ? 'user-failure' : ''}>
     {labels[user.delivery ?? 'draft']}
     {user.delivery === 'sent' && user.sentAt ? ' ' + formatTime(user.sentAt) : ''}
@@ -103,7 +104,9 @@ function UserDialog({ selection, sender, close, complete }: {
     const address = email.trim().toLowerCase()
     if (busy) return
     if (action === 'send' && (!user?.expires || user.expires <= Date.now())) return setError('This invite expired. Close this dialog and refresh the list to renew it.')
-    if (!address || !validRecipient(address)) return setError('Enter one valid email address.')
+    if (user?.selfRegistered) {
+      if (action !== 'disable' && action !== 'restore') return setError('Self-registered accounts can only be Analysts.')
+    } else if (!address || !validRecipient(address)) return setError('Enter one valid email address.')
     setBusy(true)
     setError('')
     try {
@@ -160,12 +163,14 @@ function UserDialog({ selection, sender, close, complete }: {
 function UserRow({ user, choose }: { user: User, choose: (selection: Selection) => void }) {
   const status = user.status
   const actions: Exclude<Action, 'create'>[] = user.self || user.owner ? [] :
+    user.selfRegistered ? (status === 'active' ? ['disable'] : status === 'disabled' ? ['restore'] : []) :
     status === 'active' ? ['role', 'disable'] : status === 'disabled' ? ['restore'] :
     status === 'expired' ? ['renew', 'revoke'] : user.delivery === 'sending' ? [] :
     user.delivery === 'queued' ? ['revoke'] : ['send', 'revoke']
   return <li className="user-row">
     <div className="user-identity">
       <strong>{user.email}</strong>
+      {user.selfRegistered && <small>Self-registered · Analyst only</small>}
       {(user.owner || user.self) && <small>{[user.owner && 'Owner',user.self && 'You'].filter(Boolean).join(' · ')}</small>}
       {status === 'pending' && <Delivery user={user}/>}
       {!!user.expires && (status === 'pending' || status === 'expired') &&
@@ -232,15 +237,15 @@ export function Users() {
     <div className="user-layout">
       <div className="panel list">
         <div className="toolbar">
-          <label className="search"><Search/><input type="search" placeholder="Search by email" aria-label="Search by email" value={query} onChange={e => setQuery(e.target.value)}/></label>
+          <label className="search"><Search/><input type="search" placeholder="Search by username or email" aria-label="Search by username or email" value={query} onChange={e => setQuery(e.target.value)}/></label>
           <button className="icon" aria-label="Refresh users" title="Refresh users" disabled={loading} onClick={() => void load()}><RefreshCw className={loading ? 'spin' : ''}/></button>
         </div>
         {notice && <div className="user-feedback" role="status"><Check/>{notice}</div>}
         {error && <div role="alert" className="error"><AlertCircle/>{error}</div>}
-        <div className="user-row user-head" aria-hidden="true"><span>Email address</span><span>Role</span><span>Status</span><span>Actions</span></div>
+        <div className="user-row user-head" aria-hidden="true"><span>Username or email</span><span>Role</span><span>Status</span><span>Actions</span></div>
         {loading ? <div className="empty" role="status">Loading users…</div> : data &&
           <><ul>{results.map(user => <UserRow key={user.email} user={user} choose={choose}/>)}</ul>
-            {results.length === 0 && <div className="empty">No users match this email.</div>}
+            {results.length === 0 && <div className="empty">No users match your search.</div>}
             <div className="listFoot">{results.length} of {users.length} {users.length === 1 ? 'user' : 'users'}
               {query && <button className="link" onClick={() => setQuery('')}>Clear search</button>}
             </div></>}

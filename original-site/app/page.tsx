@@ -1,6 +1,6 @@
 'use client'
-import {useEffect,useState,useRef,type FormEvent} from 'react'
-import {Bookmark,BookmarkCheck,Check,ChevronDown,ChevronRight,CircleAlert,CircleCheck,Clock3,Copy,Download,ExternalLink,Eye,EyeOff,Globe2,KeyRound,Layers,LockKeyhole,LogOut,Mail,Radio,RefreshCw,Search,ShieldCheck,X,ScanLine,Inbox,History,Database,BookOpen,SignalHigh,SignalMedium,UsersRound} from 'lucide-react'
+import {useEffect,useId,useState,useRef,type FormEvent} from 'react'
+import {Bookmark,BookmarkCheck,Check,ChevronDown,ChevronRight,CircleAlert,CircleCheck,Clock3,Copy,Download,ExternalLink,Eye,EyeOff,Globe2,KeyRound,Layers,LockKeyhole,LogOut,Mail,Radio,RefreshCw,Search,ShieldCheck,X,ScanLine,Inbox,History,Database,BookOpen,SignalHigh,SignalMedium,UserRound,UsersRound} from 'lucide-react'
 import {defang,type Entry,type Feed,type Role,type Stage,type Conf,type Review} from './model'
 
 import {makeMail, type Mail as MailReport} from './ioc-mail'
@@ -28,19 +28,36 @@ function CopyButton({value,label='Copy'}:{value:string;label?:string}){
 }
 function Password({label,auto,name='password',temporary}:{label:string;auto:string;name?:string;temporary?:string}){
  const [visible,set]=useState(false)
- return <label className="field">{label}<span className="input"><LockKeyhole/><input name={name} type={visible?'text':'password'} readOnly={!!temporary} {...(temporary?{value:temporary}:{})} autoComplete={auto} maxLength={256} minLength={auto==='new-password'?15:1} required placeholder={auto==='new-password'?'At least 15 characters':'Enter your password'}/><button type="button" className="icon" onClick={()=>set(!visible)} aria-label={visible?'Hide password':'Show password'}>{visible?<EyeOff/>:<Eye/>}</button>{temporary&&<CopyButton value={temporary} label="Copy temporary password"/>}</span></label>
+ const id=useId()
+ return <div className="field"><label htmlFor={id}>{label}</label><span className="input"><LockKeyhole/><input id={id} name={name} type={visible?'text':'password'} readOnly={!!temporary} {...(temporary?{value:temporary}:{})} autoComplete={auto} maxLength={256} minLength={auto==='new-password'?15:1} required placeholder={name==='confirm'?'Repeat your password':auto==='new-password'?'At least 15 characters':'Enter your password'}/><button type="button" className="icon" onClick={()=>set(!visible)} aria-label={(visible?'Hide ':'Show ')+label.toLowerCase()}>{visible?<EyeOff/>:<Eye/>}</button>{temporary&&<CopyButton value={temporary} label="Copy temporary password"/>}</span></div>
 }
 function NewPassword({current=false}:{current?:boolean}){
  return <>{current&&<Password name="current" label="Current password" auto="current-password"/>}<Password label="New password" auto="new-password"/><Password name="confirm" label="Confirm new password" auto="new-password"/></>
 }
 function ErrorBox({text}:{text:string}){return text?<div role="alert" className="error"><CircleAlert/>{text}</div>:null}
 function Shell({children}:{children:React.ReactNode}){
- return <main className="auth"><aside className="art"><Brand/><div className="visual"><img src="/orbit.svg" alt="" fetchPriority="high"/></div><div className="caption"><h2>DNS threat intelligence</h2><div><span><Database/>CISA KEV</span><i/><span><BookOpen/>Public threat research</span></div></div></aside><section className="gate">{children}<footer><ShieldCheck/> Private workspace</footer></section></main>
+ return <main className="auth"><aside className="art"><Brand/><div className="visual"><img src="/orbit.svg" alt="" fetchPriority="high"/></div><div className="caption"><h2>DNS threat intelligence</h2><div><span><Database/>CISA KEV</span><i/><span><BookOpen/>Public threat research</span></div></div></aside><section className="gate">{children}<footer><ShieldCheck/> Password protected</footer></section></main>
+}
+function AccessTabs({register,busy,select}:{register:boolean;busy:boolean;select:(register:boolean)=>void}){
+ return <div className="access-tabs" role="tablist" aria-label="Watchtower account" onKeyDown={e=>{
+  if(busy||!['ArrowLeft','ArrowRight','Home','End'].includes(e.key))return
+  e.preventDefault()
+  const next=e.key==='End'||(e.key!=='Home'&&!register)
+  e.currentTarget.querySelectorAll('button')[Number(next)].focus()
+  select(next)
+ }}>
+  {['Sign in','Create account'].map((label,i)=>{
+   const selected=register===!!i
+   return <button type="button" role="tab" id={'access-'+i} key={label} aria-controls="access-form"
+    aria-selected={selected} tabIndex={selected?0:-1} disabled={busy} onClick={()=>select(!!i)}>{label}</button>
+  })}
+ </div>
 }
 export default function App(){
  const [stage,setStage]=useState<Stage>(),[username,setUsername]=useState(''),[temporary,setTemporary]=useState(''),[error,setError]=useState(''),[busy,setBusy]=useState(false)
  const [invite,setInvite]=useState<{role:Role;expires:number}>()
  const [owner,setOwner]=useState(false),[invalidLink,setInvalidLink]=useState(false)
+ const [register,setRegister]=useState(false)
  const init=useRef(false),inviteToken=useRef(''),requestId=useRef(0)
 
  function rejectInvite(){
@@ -50,7 +67,7 @@ export default function App(){
 
  async function load(){
   const id=++requestId.current
-  setError('');setTemporary('');setStage(undefined);setInvite(undefined);setInvalidLink(false)
+  setError('');setTemporary('');setStage(undefined);setInvite(undefined);setInvalidLink(false);setRegister(false)
   if(location.hash.startsWith('#invite')){
    const matched=/^#invite=([a-f0-9]{64})$/.exec(location.hash)
    history.replaceState(history.state,'',location.pathname+location.search)
@@ -93,14 +110,14 @@ export default function App(){
   const id=requestId.current
   try{
    const form=Object.fromEntries(new FormData(event.currentTarget))
-   if((stage==='change'||stage==='invite')&&form.password!==form.confirm)throw Error('The passwords do not match.')
+   if((register||stage==='change'||stage==='invite')&&form.password!==form.confirm)throw Error('The passwords do not match.')
    const token=inviteToken.current
    const result=await api('account',stage==='invite'
     ?{action:'accept',password:form.password,token}
-    :{action:stage==='change'?'change':'login',password:form.password,username:form.username||username})
+    :{action:register?'register':stage==='change'?'change':'login',password:form.password,username:form.username||username})
    if(id!==requestId.current)return
    inviteToken.current=''
-   setInvite(undefined);setTemporary('');setUsername(result.username||String(form.username||username));setStage(result.stage)
+   setInvite(undefined);setTemporary('');setRegister(false);setUsername(result.username||String(form.username||username));setStage(result.stage)
   }catch(e){
    if(id!==requestId.current)return
    if(inviteToken.current&&e instanceof RequestError&&[401,403,404,409,410].includes(e.status))return rejectInvite()
@@ -128,16 +145,40 @@ export default function App(){
    {inviteToken.current&&<button className="link auth-link" type="button" disabled={busy} onClick={backToLogin}>Return to sign in</button>}
   </form>
  </div></Shell>
+ if(stage==='login')return <Shell><div className="authbox public-auth">
+  <h1>{register?'Join Watchtower':'Welcome back'}</h1>
+  <AccessTabs register={register} busy={busy} select={next=>{if(next!==register){setRegister(next);setError('')}}}/>
+  <div role="tabpanel" id="access-form" aria-labelledby={'access-'+Number(register)}>
+   <form key={register?'register':'login'} onSubmit={login}>
+    {register?<><p>You’ll join as an <strong>Analyst</strong>. Only you can see your bookmarks and review status.</p>
+     <label className="field">Username<span className="input"><UserRound/>
+      <input type="text" name="username" autoComplete="username" autoCapitalize="none" spellCheck={false} placeholder="Choose a username"
+       required minLength={4} maxLength={32} pattern="[A-Za-z][A-Za-z0-9_\-]{3,31}" aria-describedby="username-help"/>
+     </span></label>
+     <small id="username-help">Start with a letter. Use 4–32 letters, numbers, underscores or hyphens.</small>
+     <NewPassword/>
+    </>:<>
+     <label className="field">Username or email<span className="input"><UserRound/>
+      <input name="username" type="text" autoComplete="username" autoCapitalize="none" spellCheck={false} placeholder="Username or invited email" maxLength={254} required defaultValue={username}/>
+     </span></label>
+     <Password label="Password" auto="current-password"/>
+    </>}
+    <ErrorBox text={error}/>
+    <button className="primary big" disabled={busy}>{busy?(register?'Creating account…':'Signing in…'):register?'Create account and sign in':'Sign in'}</button>
+   </form>
+   {!register&&!owner&&<a className="link auth-link" href="/signin-with-chatgpt?return_to=%2F" target="_top">Owner sign-in</a>}
+  </div>
+ </div></Shell>
  const setup=stage==='start',change=stage==='change'
  return <Shell><div className="authbox">
- <div className="overline">{change?'Account security':setup?'First sign-in':owner?'Workspace owner':'Invite-only access'}</div>
- <h1>{change?'Create your password':'Sign in'}</h1>
- <p>{change?'Replace your temporary password to open Watchtower. Choose a unique password and save it in your password manager.':setup?'Your temporary password is ready. Sign in to replace it with a password of your own.':owner?'Enter your Watchtower password to continue.':'Use your Watchtower email and password. First time here? Open the link in your invitation email.'}</p>
+ <div className="overline">{change?'Account security':setup?'First sign-in':'Account access'}</div>
+ <h1>{change?'Create your password':setup?'Sign in':'Watchtower'}</h1>
+ {change&&<p>Replace your temporary password to open Watchtower. Choose a unique password and save it in your password manager.</p>}
+ {setup&&<p>Your temporary password is ready. Sign in to replace it with a password of your own.</p>}
  {stage?<form key={stage} onSubmit={login}>
  {change?<NewPassword/>:<><label className="field">Email address<span className="input"><Mail/><input name="username" type="email" autoComplete="username" autoCapitalize="none" spellCheck={false} placeholder="name@example.com" required value={username} onChange={e=>setUsername(e.target.value)}/></span></label>
  <Password label={setup?'Temporary password':'Password'} auto={setup?'off':'current-password'} temporary={temporary}/></>}
  <ErrorBox text={error}/><button className="primary big" disabled={busy}>{busy?'Please wait…':change?'Save password and continue':'Sign in'}</button>
- {stage==='login'&&!owner&&<a className="link auth-link" href="/signin-with-chatgpt?return_to=%2F" target="_top">Owner sign-in</a>}
  {setup&&<div className="hint"><Clock3/>Valid for 15 minutes · <button type="button" className="link" onClick={load}>Generate a new one</button></div>}
  {change&&error&&<button type="button" className="link" onClick={load}>Reload account</button>}
  </form>:error?<><ErrorBox text={error}/><button className="primary big" onClick={load}>Retry</button>{inviteToken.current&&<button className="link auth-link" onClick={backToLogin}>Return to sign in</button>}</>:<div className="loading" role="status"><RefreshCw className="spin"/>Checking access…</div>}
@@ -234,7 +275,7 @@ function Dashboard({username,logout}:{username:string;logout:()=>Promise<void>})
  return <div className="dashboard" onClick={()=>menu&&open(false)}>
  <header><div className="wrap top"><Brand/><nav>{nav.slice(0,admin?5:4).map((n,j)=>{const Icon=icons[j];return <button className={section===j?'chosen':''} key={n} onClick={()=>tab(j)}><Icon/>{n}</button>})}</nav>
  <div className="account"><button className="avatar" aria-label="Account menu" aria-expanded={menu} onClick={e=>{e.stopPropagation();open(!menu)}}><span>{initials.length>1?initials.slice(0,2):username.slice(0,2).toUpperCase()}</span><ChevronDown/></button>
- {menu&&<div className="dropdown"><b>{username}{data.role&&<span className="role-label">{data.role}</span>}</b>{admin&&<button onClick={()=>tab(4)}><UsersRound/>Users</button>}<button onClick={()=>{err('');show(true)}}><KeyRound/>Change password</button><button onClick={()=>logout().catch(e=>err(message(e)))}><LogOut/>Sign out</button></div>}</div></div></header>
+ {menu&&<div className="dropdown"><b>{username}{data.role&&<span className="role-label">{data.role}{data.personalReviews?' · Personal reviews':''}</span>}</b>{admin&&<button onClick={()=>tab(4)}><UsersRound/>Users</button>}<button onClick={()=>{err('');show(true)}}><KeyRound/>Change password</button><button onClick={()=>logout().catch(e=>err(message(e)))}><LogOut/>Sign out</button></div>}</div></div></header>
  <main className="wrap content">{section===4&&admin?<Users/>:<><div className="intro"><div><h1>{nav[section]}</h1><button className="syncDetail" onClick={()=>tab(3)}><i className={!last||lag||last.outcome==='Partial'?'amberDot':''}/>{!last?loading?'Syncing…':'Awaiting first check':(lag?'Check overdue':last.outcome==='Partial'?'Partial check':last.outcome==='Baseline'?'Baseline added':'Last checked')+' · '+time(last.checked)}</button></div>
  <div className="tools"><button className="secondary" title="Sync with saved checks" onClick={()=>refresh(true)} disabled={loading}><RefreshCw className={loading?'spin':''}/>Sync</button>{canReview&&section!==3&&<button className="secondary emailButton" disabled={loading||!hosts.length} onClick={()=>setMail(makeMail(hosts))}><Mail/>Email IOCs</button>}{canReview&&section!==3&&<button disabled={!count} className="primary" onClick={()=>changeFile(exportRows)}><Download/>Export <span>JSON</span></button>}</div></div>
  <ErrorBox text={error}/>

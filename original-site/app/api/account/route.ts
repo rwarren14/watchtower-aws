@@ -1,4 +1,4 @@
-import {invitation,memberLogin,throttled} from '../../member-access'
+import {invitation,memberLogin,register,throttled} from '../../member-access'
 import {context,db,derive,digest,random,cookie,safePost,same,session,fail,json,needsIdentity} from '../../server'
 export const dynamic='force-dynamic'
 export async function GET(req:Request){
@@ -13,11 +13,19 @@ export async function POST(req:Request){
  if(!data||typeof data!=='object'||Array.isArray(data))return fail('Invalid request.')
  const {action,password}=data
  if(typeof action!=='string')return fail('Invalid request.')
- if(['inspect','accept','login'].includes(action)&&await throttled(req))
+ if(['inspect','accept','login','register'].includes(action)&&await throttled(req,action==='register'))
   return fail('Too many attempts. Please try again later.',429)
+ if(['role','admin','isAdmin','owner'].some(key=>Object.hasOwn(data,key)))return fail('Invalid account request.')
  if(action==='inspect'||action==='accept')return invitation(data)
  const c=await context(req)
- if(action==='login'&&!c)return memberLogin(data)
+ if(action==='register'){
+  if(c&&c.stage!=='login')return fail('Sign out before creating another account.',403)
+  return register(data)
+ }
+ // The platform owner may also choose a separate username at the sign-in
+ // screen. Keep the normal password check on the pinned owner identity.
+ if(action==='login'&&(!c||(c.stage==='login'&&typeof data.username==='string'&&
+    data.username.trim().toLowerCase()!==c.username.toLowerCase())))return memberLogin(data)
  if(!c)return needsIdentity()
  const {stage,id,v,proof,username}=c
  const now=Date.now()
@@ -37,7 +45,7 @@ export async function POST(req:Request){
  if(!v||typeof password!=='string'||password.length>256)return fail('Check your credentials and try again.')
  async function incorrect(){
   await db().prepare('UPDATE vault SET locked=CASE WHEN failures>=4 THEN ? ELSE 0 END, failures=(failures+1)%5 WHERE id=? AND salt=?').bind(now+900000,id,v!.salt).run()
-  return fail('Incorrect email or password. Try again.',403)
+  return fail('Incorrect sign-in details. Try again.',403)
  }
  if(action==='login'&&(stage==='login'||stage==='start')){
   if(v.temporary&&v.expires<=now)return fail('Temporary password expired. Reload for a fresh one.',410)
@@ -53,7 +61,7 @@ export async function POST(req:Request){
  }
  if(action==='change'&&(stage==='change'||stage==='ready')){
   if(stage==='ready'&&(typeof data.current!=='string'||data.current.length>256||!same(await derive(data.current,v.salt),v.verifier)))return incorrect()
-  if(password.trim().length<15||password.toLowerCase().trim()===username.toLowerCase())return fail('Choose a password with at least 15 characters, different from your email.')
+  if(password.trim().length<15||password.toLowerCase().trim()===username.toLowerCase())return fail('Choose a password with at least 15 characters that differs from your username or email.')
   if(same(await derive(password,v.salt),v.verifier))return fail('Choose a different password.')
   const token=random(),salt=random(16),verifier=await derive(password,salt)
   const results=await db().batch([db().prepare('UPDATE vault SET salt=?,verifier=?,temporary=0,expires=0,locked=0,failures=0 WHERE id=? AND salt=? AND EXISTS(SELECT 1 FROM sessions WHERE proof=? AND owner=? AND expires>?)').bind(salt,verifier,id,v.salt,proof,id,Date.now()),

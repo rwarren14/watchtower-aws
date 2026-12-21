@@ -1,28 +1,56 @@
 import { env } from 'cloudflare:workers'
 import {
  activeMember, cookie, db, derive, digest, fail, json, random, reservedEmail, same, session,
- type Member, type Vault
+ validHandle, type Member, type Vault
 } from './server'
 
 const lifetime = 12 * 60 * 60
 const invalid = () => fail('This invitation is invalid or expired. Ask an admin for a new link.',410)
-const rejected = () => fail('Unable to sign in. Check your email and password or try again later.',403)
+const rejected = () => fail('Unable to sign in. Check your username or email and password, or try again later.',403)
 
 // Use the platform client address when available. Never retain a raw address.
 // The per-account lock in the vault also applies across source addresses.
-export async function throttled(req:Request) {
+export async function throttled(req:Request, registration=false) {
  const address = req.headers.get('cf-connecting-ip')
  if(!address || !env.WATCH_PEPPER)return false
- const bucket=await digest(env.WATCH_PEPPER+'|signin|'+address)
+ const bucket=await digest(env.WATCH_PEPPER+(registration?'|register|':'|signin|')+address)
+ const [max,windowMs]=registration?[5,3600000]:[30,300000]
  const now=Date.now()
  const [,row]=await db().batch<{attempts:number}>([
   db().prepare('DELETE FROM auth_limits WHERE id IN (SELECT id FROM auth_limits WHERE until<=? LIMIT 32)').bind(now),
   db().prepare(`INSERT INTO auth_limits(id,until,attempts) VALUES(?,?,1)
    ON CONFLICT(id) DO UPDATE SET attempts=CASE WHEN until<=? THEN 1 ELSE attempts+1 END,
    until=CASE WHEN until<=? THEN excluded.until ELSE until END RETURNING attempts`)
-   .bind(bucket,now+300000,now,now)
+   .bind(bucket,now+windowMs,now,now)
  ])
- return (row.results[0]?.attempts??31)>30
+ return (row.results[0]?.attempts??(max+1))>max
+}
+
+const reservedNames=new Set(['admin','administrator','owner','root','system','watchtower','support','moderator','security','helpdesk'])
+export async function register(data:Record<string,unknown>) {
+ if(Object.keys(data).some(k=>!['action','username','password'].includes(k)))return fail('Invalid registration request.')
+ const username=typeof data.username==='string'?data.username.trim().toLowerCase():''
+ if(!validHandle(username))return fail('Start with a letter and use 4–32 letters, numbers, underscores or hyphens.')
+ if(reservedNames.has(username)||reservedEmail(username))return fail('Please choose a different username.')
+ const {password}=data
+ if(typeof password!=='string'||password.length>256||password.trim().length<15||password.trim().toLowerCase()===username)
+  return fail('Choose a password with 15–256 characters that differs from your username.')
+
+ const id='self_'+random(), salt=random(16), version=random(16), key=random()
+ const verifier=await derive(password,salt),now=Date.now()
+ // Only this insert can create the fresh id and revision. A concurrent
+ // signup for the same handle cannot overwrite credentials or gain a session.
+ const result=await db().batch([
+  db().prepare(`INSERT INTO members(email,user_id,role,disabled,version,created,changed,changed_by,delivery)
+    VALUES (?,?,'analyst',0,?,?,?,?,'self') ON CONFLICT(email) DO NOTHING`)
+   .bind(username,id,version,now,now,id),
+  db().prepare(`INSERT INTO vault(id,salt,verifier,temporary,expires,failures,locked)
+    SELECT ?,?,?,0,0,0,0 WHERE EXISTS(SELECT 1 FROM members WHERE user_id=? AND version=? AND role='analyst' AND delivery='self')`)
+   .bind(id,salt,verifier,id,version),
+  session(id,await digest(key),salt,lifetime,'ready',version)
+ ])
+ if(!result[2].meta.changes)return fail('That username is taken. Try a different one or sign in.',409)
+ return json({stage:'ready',username,owner:false},200,cookie(key,lifetime))
 }
 
 export async function memberLogin(data:Record<string,unknown>) {

@@ -14,7 +14,8 @@ function download(file: Blob, name: string) {
   setTimeout(() => URL.revokeObjectURL(url), 30000)
 }
 
-export function EmailList({ report, from }: { report: Report; from: string }) {
+export function EmailList({ report, from: accountEmail }: { report: Report; from: string }) {
+  const [draftSender, setDraftSender] = useState('')
   const [address, setAddress] = useState('')
   const [note, setNote] = useState('')
   const [canShare, setCanShare] = useState(false)
@@ -23,6 +24,8 @@ export function EmailList({ report, from }: { report: Report; from: string }) {
   const [file] = useState(() => new File([report.csv], report.filename, { type: 'text/csv' }))
   const to = address.trim()
   const valid = validRecipient(to)
+  // A username has no associated mailbox. A typed sender belongs to this draft only.
+  const from = accountEmail || draftSender.trim().toLowerCase()
   const senderReady = validSender(from)
   const inline = composeLink(from, valid ? to : '', report.subject, report.body)
   const brief = composeLink(from, to, report.subject, report.summary + '\r\n\r\nSee the attached file ' + report.filename + '.')
@@ -52,10 +55,15 @@ export function EmailList({ report, from }: { report: Report; from: string }) {
       <div><b>{report.count} unique {report.count === 1 ? 'host' : 'hosts'}</b>
         <small>All matching results across pages, with duplicates combined.</small></div>
     </div>
-    <div className="emailFrom">
+    {accountEmail ? <div className="emailFrom">
       <small>From</small>
       {senderReady ? <strong>{from}</strong> : <span role="alert">Sender unavailable. Refresh Watchtower.</span>}
-    </div>
+    </div> : <label className="field">From <small>(for this draft only)</small>
+      <span className="input"><Mail/><input type="email" autoComplete="off" placeholder="Your email address"
+        value={draftSender} maxLength={254} autoCapitalize="none" spellCheck={false} aria-invalid={!!from && !senderReady}
+        onChange={e => { setDraftSender(e.target.value); setNote('') }}/></span>
+      {from && !senderReady && <small role="alert">Enter one valid sender address.</small>}
+    </label>}
     <label className="field">To <small>(optional)</small>
       <span className="input"><Mail/><input type="email" autoComplete="off" placeholder="Recipient email address"
         value={address} maxLength={254} autoCapitalize="none" spellCheck={false} aria-invalid={!valid}
@@ -75,15 +83,16 @@ export function EmailList({ report, from }: { report: Report; from: string }) {
       <button className="secondary" onClick={() => {
         download(file, report.filename)
         setDownloaded(true)
-        setNote('Attach ' + report.filename + ' in Gmail before sending.')
+        setNote('Attach ' + report.filename + ' in your mail app before sending.')
       }}><Download/>Download CSV</button>
       {canShare && <button className="secondary" disabled={sharing} onClick={share}><Share/>Share CSV</button>}
     </div>
-    <p className="emailHelp">{inline ? 'Gmail opens with the list in the message. The email draft includes a CSV attachment.' :
+    <p className="emailHelp">{!from ? 'Enter your email address to prepare a draft, or download the CSV and attach it yourself.' :
+      inline ? 'Gmail opens with the list in the message. The email draft includes a CSV attachment.' :
       'Open the .eml draft with its CSV attachment in your mail app, or download the CSV and attach it yourself.'}
-      {' '}Check that From matches the address above before sending.
+      {senderReady && ' Check that From matches the address above before sending.'}
       {canShare && ' Share CSV uses the account you choose in the receiving app.'}</p>
-    {downloaded && !inline && <button className="link" disabled={!valid || !brief} onClick={() => {
+    {downloaded && !inline && brief && <button className="link" disabled={!valid} onClick={() => {
       if (brief) window.open(brief, '_blank', 'noopener,noreferrer')
     }}>Open Gmail to attach the downloaded CSV</button>}
     <div role="status" className="emailNote">{note}</div>
