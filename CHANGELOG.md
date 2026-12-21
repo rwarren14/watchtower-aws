@@ -1,5 +1,11 @@
 # Watchtower changes
 
+## 1.3.0 — 2026-12-21
+
+- Added Apache 2.0 project licensing, a locked dependency inventory, reproducible web and worker packages and a public hosting contract.
+- Added account security, evidence review, operational controls, isolated security state and checked exports.
+- Added conditional dashboard refresh, bounded reads, failure queues and recovery settings. See the [upgrade guide](docs/operations.md#upgrade-to-130) for migration and recovery requirements.
+
 ## 1.2.0 — Host evidence and source health
 
 - **Exports** use one filtered snapshot across all pages. Download matching hosts as CSV or JSON, prepare an email draft, or explicitly choose full findings as JSON. Counts show when full reports include other hosts.

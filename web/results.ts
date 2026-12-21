@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 import { defang, infobloxCredit, type Entry } from './model'
 
 type Indicator = Entry['indicators'][number]

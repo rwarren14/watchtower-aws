@@ -1,4 +1,6 @@
-# Hosted Watchtower access
+# Original Watchtower access
+
+These historical rules explain the [reference implementation](README.md) and its tests. For the current application, see [account security and recovery](../docs/account-security.md).
 
 Anyone with the Site URL can choose **Sign in** or **Create account**. The dashboard and its APIs require a Watchtower session. Only admins can manage the roster. An app role gives no Site editing or publishing permissions. Keep the production database and owner binding intact on each deployment. Never publish a previous release that depended on the private hosting gate while public access is enabled.
 

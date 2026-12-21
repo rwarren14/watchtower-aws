@@ -1,0 +1,12 @@
+Watchtower AWS 1.3.0
+
+External npm packages retain their published licenses. The release tool enumerates the exact locked versions in sbom.cdx.json and includes available dependency license and notice files in every archive. The software bill of materials covers the locked build tree as well as the runtime. Consult the referenced source distributions for the corresponding source code.
+
+Infoblox Threat Intel — https://github.com/infobloxopen/threat-intelligence#indicators
+CC BY 4.0 — https://creativecommons.org/licenses/by/4.0/
+Watchtower selects, normalizes, groups and defangs domain observations. Preserve the credit, links and modifications on redistribution. Other publisher material remains subject to its source terms. Neither datasets nor the original-site reference are distributed in the application bundles.
+
+The map in web/public/orbit.svg credits Natural Earth land geometry and the QGIS world map. Natural Earth map data is in the public domain.
+https://www.naturalearthdata.com/about/terms-of-use/
+
+The root Apache License 2.0 covers project-owned source in original-site/. Any third-party materials, including separately supplied hosting components, retain their own terms.

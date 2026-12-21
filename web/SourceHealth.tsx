@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 import {useEffect, useState} from 'react'
 import {ChevronLeft, ChevronRight, ExternalLink} from 'lucide-react'
 import {infobloxDataset, infobloxLicense, type Feed, type InfobloxRow, type Run, type SourceHealth as Source} from './model'
@@ -5,7 +6,7 @@ import './source-health.css'
 
 const labels = {
   ok:'Healthy', unchanged:'Unchanged', stale:'Stale', failed:'Unavailable',
-  incomplete:'Incomplete', invalid:'Invalid format', unknown:'Unknown'
+  incomplete:'Incomplete', invalid:'Invalid format', unknown:'Unknown', paused:'Paused',quarantined:'Quarantined'
 }
 const clock = new Intl.DateTimeFormat('en-US',{
   month:'short',day:'numeric',hour:'numeric',minute:'2-digit',timeZone:'America/New_York',timeZoneName:'short'
@@ -49,7 +50,7 @@ function Review({snapshot}:{snapshot:NonNullable<Feed['snapshot']>}) {
     const params = new URLSearchParams({snapshot:snapshot.id, offset:String(offset)})
     void (async()=>{
       try {
-        const res = await fetch('/api/feed?'+params, {cache:'no-store', signal:controller.signal})
+        const res = await fetch('/api/feed?'+params, {cache:'no-store', headers:{'X-Watch-Api':'1'}, signal:controller.signal})
         if (res.status===401) {location.reload();return}
         if (!res.ok) throw Error(res.status===409 ? 'The dataset changed. Sync to refresh.' : 'Could not load this page.')
         const result = await res.json()
@@ -90,6 +91,7 @@ export function SourceHealth({data}:{data:Feed}) {
     </div>
     {sources.length ? <SourceList sources={sources}/> :
       <p>{data.runs.length ? 'Source health is unknown for this check.' : 'Source status will appear after the first check.'}</p>}
+    {data.role==='admin' && <FeedControls/>}
     {data.snapshot && <div className="dataset">
       <div><a href={infobloxDataset} target="_blank" rel="noopener noreferrer">Infoblox Threat Intel <ExternalLink size={15}/></a>
         {' · '}<a href={infobloxLicense} target="_blank" rel="noopener noreferrer">CC BY 4.0</a>
@@ -101,4 +103,99 @@ export function SourceHealth({data}:{data:Feed}) {
     </div>}
     {open && data.snapshot && data.role!=='viewer' && <Review key={data.snapshot.id} snapshot={data.snapshot}/>}
   </section>
+}
+
+type Settings = {
+  sources: {id:string;name:string;paused:boolean;count?:number;reason?:string;candidate?:Source['candidate']}[]
+  rev:string|null;restore?:string;retained:{id:string;count:number;at:number}[]
+}
+
+function FeedControls() {
+  const [settings,set] = useState<Settings>()
+  const [busy,wait] = useState(false)
+  const [error,fail] = useState('')
+  const [ticket,identify] = useState('')
+  const [target,select] = useState('')
+  const [domain,host] = useState('')
+  const [action,decide] = useState('disputed')
+  const [restore,pick] = useState('')
+  async function request(command?:Record<string,string>) {
+    if (busy) return
+    if (command && !/^[A-Za-z0-9_-]{8,64}$/.test(ticket)) {
+      fail('Enter a change reference of 8–64 letters, digits, underscores or hyphens.')
+      return
+    }
+    if (command && !window.confirm('Confirm '+command.action+' for '+(command.source||[command.finding,command.domain].filter(Boolean).join(' · ')||'this snapshot')+'?')) return
+    wait(true)
+    fail('')
+    try {
+      const res=await fetch('/api/feed-admin',{cache:'no-store',headers:{'X-Watch-Api':'1'},...(command?{
+        method:'POST',headers:{'Content-Type':'application/json','X-Watch':'browser','X-Watch-Api':'1'},
+        body:JSON.stringify({...command,rev:settings?.rev,reason:ticket})
+      }:{})})
+      const body=await res.json()
+      if (!res.ok) throw Error(body.error||'Sign in again to administer sources.')
+      if (command) {location.reload();return}
+      set(body)
+    } catch (e) {fail(e instanceof Error?e.message:'Unable to reach Watchtower.')}
+    finally {wait(false)}
+  }
+  return <details className="feed-controls" onToggle={event=>{
+    if(event.currentTarget.open && !settings) void request()
+  }}>
+    <summary>Manage source integrity</summary>
+    <small>Every decision is audited. Source changes take effect on the next collection. Evidence withdrawals apply immediately.</small>
+    <p role="alert">{error}</p>
+    {!settings && !busy && <button className="link" onClick={()=>request()}>Reload</button>}
+    {settings && <fieldset disabled={busy}>
+      <label>Change reference
+        <input placeholder="Ticket ID only" value={ticket} autoComplete="off" maxLength={64} onChange={e=>identify(e.target.value)}/>
+      </label>
+      {settings.sources.map(s=>{
+        const hold=s.id==='infoblox' && settings.restore
+        return <div className="feed-action" key={s.id}>
+          <strong>{s.name}</strong>
+          <button className="secondary" onClick={()=>request({action:s.paused||hold?'resume':'pause',source:s.id})}>
+            {s.paused||hold?'Resume live collection':'Pause'} {s.name}
+          </button>
+          {s.candidate && <div>
+            <p>{s.reason}. {s.count??0} accepted → {s.candidate.count} proposed. Newest {s.candidate.newest}. {s.candidate.rejected??0} invalid. Fingerprint <code>{s.candidate.digest.slice(0,16)}</code></p>
+            <button className="secondary" onClick={()=>request({action:'approve',source:s.id,digest:s.candidate!.digest})}>Approve {s.name}</button>
+            <button className="secondary" onClick={()=>request({action:'reject',source:s.id,digest:s.candidate!.digest})}>Reject {s.name}</button>
+          </div>}
+        </div>
+      })}
+      {!!settings.retained.length && <div className="feed-action">
+        <label>Verified Infoblox snapshot
+          <select value={restore} onChange={e=>pick(e.target.value)}>
+            <option value="">Choose a version</option>
+            {settings.retained.map(r=><option key={r.id} value={r.id}>{stamp(r.at)} · {r.count} · {r.id.slice(0,8)}</option>)}
+          </select>
+        </label>
+        <button disabled={!restore} className="secondary" onClick={()=>request({action:'restore',digest:restore})}>Restore and pin</button>
+      </div>}
+      <div className="feed-action">
+        <label>Evidence action
+          <select value={action} onChange={e=>{decide(e.target.value);select('');host('')}}>
+            <option value="disputed">Dispute report</option>
+            <option value="archived">Archive report</option>
+            <option value="clear">Clear dispute or archive</option>
+            <option value="reviewed">Allow stale report for 24 hours</option>
+            <option value="retracted">Permanently retract report</option>
+            <option value="withdraw-indicator">Withdraw one domain from this report permanently</option>
+            <option value="withdraw-observation">Withdraw Infoblox evidence for domain permanently</option>
+          </select>
+        </label>
+        <label>{action==='withdraw-observation'?'Defanged domain':'Report ID'}
+          <input value={target} maxLength={510} onChange={e=>select(e.target.value)}/>
+        </label>
+        {action==='withdraw-indicator' && <label>Defanged domain
+          <input value={domain} maxLength={510} onChange={e=>host(e.target.value)}/>
+        </label>}
+        <button className="secondary" disabled={!target||(action==='withdraw-indicator'&&!domain)}
+          onClick={()=>request(action==='withdraw-observation'?{action,domain:target}:
+            action==='withdraw-indicator'?{action,domain,finding:target}:{action,finding:target})}>Apply decision</button>
+      </div>
+    </fieldset>}
+  </details>
 }

@@ -1,6 +1,8 @@
-# Watchtower hosted application source
+# Original Watchtower source
 
-This directory contains the sanitized source of hosted Watchtower version 6 for comparison with the standalone AWS implementation. For a working local instance, use the [root quick start](../README.md#run-in-vs-code).
+This directory preserves Watchtower version 6 for source comparison and offline regression tests. The [root Apache License 2.0](../LICENSE) covers project-owned code here. See the [third-party notices](../THIRD_PARTY_NOTICES).
+
+The access rules below describe the original hosting environment, which relied on a trusted identity proxy. This reference omits the proxy adapter. Its identity function always returns null. The tests supply simulated identities in memory. Use the [root quick start](../README.md#run-in-vs-code) for development and the [current operations guide](../docs/operations.md) for deployment.
 
 ## Public signup and team access
 

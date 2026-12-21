@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 import { build as bundle } from 'esbuild'
 import { build as buildWeb } from 'vite'
 import { rm, mkdir, writeFile } from 'node:fs/promises'
@@ -18,3 +19,5 @@ for(const [name,entry] of Object.entries(bundles)){
     outfile:dir+'/index.js',minify:true,legalComments:'eof',logLevel:'warning'})
   await writeFile(dir+'/package.json','{"type":"commonjs","private":true}\n')
 }
+
+await import('./release.mjs')

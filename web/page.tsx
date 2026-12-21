@@ -1,9 +1,12 @@
+// SPDX-License-Identifier: Apache-2.0
+import {Emergency} from './Emergency'
 import {useEffect,useMemo,useId,useState,useRef,type FormEvent} from 'react'
 import {Bookmark,BookmarkCheck,Check,ChevronDown,ChevronRight,CircleAlert,CircleCheck,Clock3,Copy,Download,ExternalLink,Eye,EyeOff,Globe2,KeyRound,Layers,LockKeyhole,LogOut,Mail,Radio,RefreshCw,Search,ShieldCheck,X,ScanLine,Inbox,History,Database,BookOpen,SignalHigh,SignalMedium,UserRound,UsersRound} from 'lucide-react'
 import {defang,infobloxDataset,infobloxLicense,type InfobloxEvidence,type Entry,type Feed,type Role,type Stage,type Lead,type Conf,type Review} from './model'
 
 import {makeMail, type Mail as MailReport} from './ioc-mail'
 import {Users} from './Users'
+import {Security,Passkey,challenge,type Ceremony} from './Security'
 import {download,EmailList} from './EmailList'
 import {SourceHealth,RunHealth} from './SourceHealth'
 import {snapshot,hostKey,hostRows,findingRows,type Snapshot,type HostGroup} from './results'
@@ -13,7 +16,7 @@ class RequestError extends Error {
  constructor(status:number,detail:string){super(detail);this.status=status}
 }
 async function api(path:string,body?:object){
- const r=await fetch('/api/'+path,{cache:'no-store',headers:{'Content-Type':'application/json','X-Watch':'browser'},...(body?{method:'POST',body:JSON.stringify(body)}:{})})
+ const r=await fetch('/api/'+path,{cache:'no-store',headers:{'Content-Type':'application/json','X-Watch':'browser','X-Watch-Api':'1'},...(body?{method:'POST',body:JSON.stringify(body)}:{})})
  const data=await r.json().catch(()=>null) as (Feed & {error?:string;canRegister?:boolean;stage:Stage;username:string;expires:number})|null
  if(r.status===401&&path.startsWith('feed')) location.reload()
  if(!data||!r.ok)throw new RequestError(r.status,data?.error||'Unable to reach Watchtower. Please try again.')
@@ -22,7 +25,7 @@ async function api(path:string,body?:object){
 const prettyDate=(d:string)=>new Date(d+'T12:00:00Z').toLocaleDateString('en-US',{month:'short',day:'numeric',year:'numeric',timeZone:'UTC'})
 const time=(n:number)=>new Date(n).toLocaleString('en-US',{timeZone:'America/New_York',month:'short',day:'numeric',hour:'numeric',minute:'2-digit',timeZoneName:'short'})
 const message=(e:unknown)=>e instanceof Error?e.message:'Something went wrong. Try again.'
-function Brand(){return <div className="brand"><img src="/favicon.svg" width="35" height="35" alt=""/>Watchtower</div>}
+function Brand(){return <div className="brand" title="Watchtower 1.3.0"><img src="/favicon.svg" width="35" height="35" alt=""/>Watchtower</div>}
 function CopyButton({value,label='Copy'}:{value:string;label?:string}){
  const [state,set]=useState('')
  return <button className="icon copy" title={state||label} aria-label={state||label} type="button" onClick={async()=>{try{await navigator.clipboard.writeText(value);set('Copied')}catch{set('Select text to copy')}setTimeout(()=>set(''),1600)}}>{state==='Copied'?<Check/>:<Copy/>}{state&&<small>{state}</small>}</button>
@@ -55,6 +58,7 @@ function AccessTabs({register,busy,select}:{register:boolean;busy:boolean;select
  </div>
 }
 export default function App(){
+ const [passkey,setPasskey]=useState<Ceremony>()
  const [stage,setStage]=useState<Stage>(),[username,setUsername]=useState(''),[error,setError]=useState(''),[busy,setBusy]=useState(false)
  const [invite,setInvite]=useState<{role:Role;expires:number}>()
  const [invalidLink,setInvalidLink]=useState(false)
@@ -70,6 +74,13 @@ export default function App(){
  async function load(){
   const id=++requestId.current
   setError('');setStage(undefined);setInvite(undefined);setInvalidLink(false);setCanRegister(false);setRegister(false)
+  if(location.hash.startsWith('#recover=')){
+   const matched=/^#recover=([a-f0-9]{64})$/.exec(location.hash)
+   history.replaceState(history.state,'',location.pathname+location.search)
+   if(!matched)return rejectInvite()
+   setPasskey({stage:'emergency',token:matched[1]})
+   return
+  }
   if(location.hash.startsWith('#invite')){
    const matched=/^#invite=([a-f0-9]{64})$/.exec(location.hash)
    history.replaceState(history.state,'',location.pathname+location.search)
@@ -94,7 +105,7 @@ export default function App(){
 
  useEffect(()=>{
   if(!init.current){init.current=true;void load()}
-  const openInvitation=()=>{if(location.hash.startsWith('#invite'))void load()}
+  const openInvitation=()=>{if(/^#(invite|recover)/.test(location.hash))void load()}
   window.addEventListener('hashchange',openInvitation)
   return ()=>window.removeEventListener('hashchange',openInvitation)
  },[])
@@ -115,6 +126,7 @@ export default function App(){
     :{action:register&&canRegister?'register':'login',password:form.password,username:form.username})
    if(id!==requestId.current)return
    inviteToken.current=''
+   if(challenge(result))return setPasskey(result as unknown as Ceremony)
    setInvite(undefined);setRegister(false);setUsername(result.username||String(form.username||username));setStage(result.stage)
   }catch(e){
    if(id!==requestId.current)return
@@ -123,6 +135,7 @@ export default function App(){
   }finally{setBusy(false)}
  }
 
+ if(passkey)return <Shell><div className="authbox"><Passkey step={passkey} back={()=>{setPasskey(undefined);backToLogin()}}/></div></Shell>
  if(invalidLink)return <Shell><div className="authbox">
   <div className="overline">Workspace invitation</div>
   <h1>Invitation unavailable</h1>
@@ -149,7 +162,7 @@ export default function App(){
     <p>Use your username or email and password. If you have an invitation, open its link to set your password.</p>}
   <div role={canRegister?'tabpanel':undefined} id="access-form" aria-labelledby={canRegister?'access-'+Number(register):undefined}>
    <form key={register?'register':'login'} onSubmit={login}>
-    {register?<><p>You’ll join as an <strong>Analyst</strong>. Only you can see your bookmarks and review status.</p>
+    {register?<><p>You’ll join as an <strong>Analyst</strong>. Only you can see your bookmarks and review status.</p><p>Your username, password verifier and personal reviews are stored for account access. Use Account security to download or delete your data. Security events are retained separately.</p>
      <label className="field">Username<span className="input"><UserRound/>
       <input type="text" name="username" autoComplete="username" autoCapitalize="none" spellCheck={false} placeholder="Choose a username"
        required minLength={4} maxLength={32} pattern="[A-Za-z][A-Za-z0-9_\-]{3,31}" aria-describedby="username-help"/>
@@ -187,7 +200,7 @@ function Drawer({title,onClose,children,small=false}:{title:string;onClose:()=>v
 function Detail({item:a,update,close,error,canReview}:{item:Entry;canReview:boolean;update:(a:Entry,v:object)=>Promise<void>;close:()=>void;error:string}){
  return <Drawer title="Finding details" onClose={close}><div className="reader">
  <div className="row"><span className="sourceTag">{a.kevAdded?'CISA KEV':'Research'}</span><span className="sub">{a.category}</span>{canReview&&<button className={'icon push '+(a.saved?'active':'')} onClick={()=>update(a,{saved:!a.saved})} aria-label={(a.saved?'Remove bookmark for ':'Save finding ')+a.title}>{a.saved?<BookmarkCheck/>:<Bookmark/>}</button>}</div>
- <h2>{a.title}</h2><div className="meta"><span>{a.sources[0].name}</span><span>Published {prettyDate(a.published)}</span>{a.updatedOn&&<span>Updated {prettyDate(a.updatedOn)}</span>}</div>
+ <h2>{a.title}</h2><p className="meta">Report ID · {a.id} {a.lifecycle&&<strong>Evidence · {a.lifecycle}</strong>}</p><div className="meta"><span>{a.sources[0].name}</span><span>Published {prettyDate(a.published)}</span>{a.updatedOn&&<span>Updated {prettyDate(a.updatedOn)}</span>}</div>
  {a.cve&&<p className="meta"><strong>{a.cve}</strong> {a.kevAdded?'Added to KEV '+prettyDate(a.kevAdded):'Research reference'}</p>}
  <p>{a.summary}</p>{a.observed&&<p className="sub">Observed · {a.observed}</p>}
  <div className="evidence"><Confidence value={a.confidence}/><span>{a.evidence}</span></div>
@@ -254,11 +267,13 @@ function HostRow({group,select}:{group:HostGroup;select:(id:string)=>void}) {
  </div>
 }
 
-function ExportOptions({data,close,email}:{data:Snapshot;close:()=>void;email:(mail:MailReport)=>void}) {
+type Authorize=(purpose:'download'|'draft')=>Promise<boolean>
+function ExportOptions({data,close,email,authorize}:{data:Snapshot;authorize:Authorize;close:()=>void;email:(mail:MailReport)=>void}) {
  const hosts = data.groups.length
  const reports = data.findings.length
  const fullCount = new Set(data.findings.flatMap(a=>a.indicators.map(i=>hostKey(i.name)))).size
- function json(scope:'hosts'|'findings') {
+ async function json(scope:'hosts'|'findings') {
+  if(!await authorize('download'))return
   const rows = scope==='hosts' ? hostRows(data) : findingRows(data)
   const file = new Blob([JSON.stringify(rows,null,2)], {type:'application/json'})
   download(file, 'watchtower-'+scope+'-'+new Date().toISOString().slice(0,10)+'.json')
@@ -267,18 +282,19 @@ function ExportOptions({data,close,email}:{data:Snapshot;close:()=>void;email:(m
   <div className="reader exportOptions">
    <div className="emailScope"><Download/><div>
     <b>{hosts} matching {hosts===1?'host':'hosts'} · {reports} {reports===1?'finding':'findings'}</b>
-    <small>Snapshot of all filtered pages when you opened this panel.</small>
+    <small>Eligible evidence across all filtered pages. Access is checked again before download.</small>
    </div></div>
    <section>
     <h2>Matching hosts</h2>
     <p>{hosts?'One row per defanged hostname, with its matching evidence.':'No matching hostnames to export.'}</p>
     <div className="exportActions">
-     <button className="primary" disabled={!hosts} onClick={()=>{
+     <button className="primary" disabled={!hosts} onClick={async()=>{
+      if(!await authorize('download'))return
       const report=makeMail(data)
       download(new Blob([report.csv], {type:'text/csv;charset=utf-8'}),report.filename)
      }}><Download/>Download CSV</button>
      <button className="secondary" disabled={!hosts} onClick={()=>json('hosts')}><Download/>Hosts JSON</button>
-     <button className="secondary" disabled={!hosts} onClick={()=>email(makeMail(data))}><Mail/>Email IOCs</button>
+     <button className="secondary" disabled={!hosts} onClick={async()=>{if(await authorize('draft'))email(makeMail(data))}}><Mail/>Email IOCs</button>
     </div>
    </section>
    <section>
@@ -368,45 +384,97 @@ function Dashboard({username,logout}:{username:string;logout:()=>Promise<void>})
  const input=useRef<HTMLInputElement>(null),latest=useRef(0)
  function reset(){search('');state('All statuses');conf('All confidence');filter('All sources');more(25)}
  function tab(n:number){go(n);reset();open(false)}
+ type Page=Feed & {scheduleMinutes?:number;next?:string;contentVersion?:string;unchanged?:boolean;historyOnly?:boolean}
+ const syncing=useRef(false), previous=useRef<Page|null>(null),retry=useRef(0),mutations=useRef(0)
+ const approval=useRef<(purpose:'draft'|'download')=>Promise<boolean>>(async()=>false)
+ const [preview,setPreview]=useState(false)
+ const [operations,setOperations]=useState(false)
  async function refresh(manual=false){
+  if(syncing.current || (!manual&&document.hidden))return
+  syncing.current=true
+  const baseline=mutations.current
   try{
    if(manual)load(true)
-   const result:Feed & {next?:string}=await api('feed')
+   const lastPage=previous.current
+   const check=!manual&&lastPage?.version
+   const result:Page=await api(check?'feed?since='+lastPage.version+'&content='+lastPage.contentVersion:'feed')
+   if(result.unchanged){retry.current=0;err('');return}
+   if(result.historyOnly&&lastPage)result.alerts=lastPage.alerts
    let cursor=result.next
+   // Give the reader early access while keeping edits and exports tied to a complete view.
+   if(cursor&&!lastPage&&!latest.current){
+    setPreview(true)
+    set({...result,alerts:[...result.alerts].sort((a,b)=>b.updated-a.updated||a.id.localeCompare(b.id))})
+   }
    while(cursor){
-    const batch:Feed & {next?:string}=await api('feed?cursor='+encodeURIComponent(cursor))
-    if(result.generation!==batch.generation || result.snapshot?.id!==batch.snapshot?.id)
+    const batch:Page=await api('feed?cursor='+encodeURIComponent(cursor))
+    if(result.version!==batch.version || result.snapshot?.id!==batch.snapshot?.id)
       throw Error('Monitoring data changed during refresh. Sync again.')
     if(cursor===batch.next)throw Error('Feed pagination failed. Refresh to retry.')
     result.alerts.push(...batch.alerts)
     cursor=batch.next
    }
-   result.alerts.sort((a,b)=>b.updated-a.updated||a.id.localeCompare(b.id))
+   if(baseline!==mutations.current)return
+   if(!result.historyOnly)result.alerts.sort((a,b)=>b.updated-a.updated||a.id.localeCompare(b.id))
    if(manual)say('Inbox synced')
    else if(latest.current&&result.runs[0]?.checked>latest.current&&result.runs[0]?.count)say('New findings available')
    latest.current=result.runs[0]?.checked||0
-   set(result);err('')
-  }catch(e){err(message(e))}finally{load(false)}
+   previous.current=result
+   retry.current=0
+   set(result);setPreview(false);err('')
+  }catch(e){retry.current=Math.min(4,retry.current+1);err(message(e))}
+  finally{load(false);syncing.current=false}
  }
  useEffect(()=>{
-  void refresh()
-  const id=setInterval(()=>void refresh(),60000)
+  let timer:number|undefined,alive=true
+  async function tick(){
+    clearTimeout(timer)
+    await refresh()
+    if(!alive||document.hidden)return
+    const base=Math.max(15,previous.current?.refreshSeconds||60)
+    clearTimeout(timer)
+    timer=window.setTimeout(tick,base*1000*2**retry.current*(.9+Math.random()*.2))
+  }
   const onKey=(e:KeyboardEvent)=>{if(e.key==='Escape')open(false);if(e.key==='/'&&!document.querySelector('dialog[open]')&&!['INPUT','TEXTAREA','SELECT'].includes((e.target as HTMLElement)?.tagName)){e.preventDefault();input.current?.focus()}}
+  const returnTo=()=>{if(document.hidden)clearTimeout(timer);else void tick()}
+  void tick()
   document.addEventListener('keydown',onKey)
-  const returnTo=()=>{if(!document.hidden)void refresh()}
   document.addEventListener('visibilitychange',returnTo)
-  return ()=>{clearInterval(id);document.removeEventListener('keydown',onKey);document.removeEventListener('visibilitychange',returnTo)}
+  return ()=>{alive=false;clearTimeout(timer);document.removeEventListener('keydown',onKey);document.removeEventListener('visibilitychange',returnTo)}
  },[])
+ async function prepareExport(){
+  if(!data.version||loading)return
+  const filters={query,source,confidence,status,savedOnly:section===2,hostsOnly:section===1}
+  const options={version:data.version,filters,scope:section===1?'hosts':'findings'}
+  const entries:Entry[]=[]
+  let cursor:string|undefined, seal:string|undefined
+  load(true)
+  try{
+   do{
+     const page=await api('export',{...options,cursor,seal}) as Page & {seal?:string}
+     if(!page.seal||seal&&seal!==page.seal||cursor&&cursor===page.next)throw Error('Export changed. Sync and retry.')
+     seal=page.seal;cursor=page.next;entries.push(...page.alerts)
+   }while(cursor)
+   const view=snapshot(entries.sort((a,b)=>b.updated-a.updated||a.id.localeCompare(b.id)),filters)
+   if(!view.findings.length)throw Error('No matching evidence is eligible for export.')
+   approval.current=async purpose=>{
+    try{await api('export',{...options,seal,release:true,purpose});return true}
+    catch(e){setExporting(null);setMail(null);err(message(e));return false}
+   }
+   setExporting(view);err('')
+  }catch(e){err(message(e))}finally{load(false)}
+ }
  useEffect(()=>{if(!toast)return;const h=setTimeout(()=>say(''),2200);return ()=>clearTimeout(h)},[toast])
  async function update(a:Entry,v:object){
-  try{await api('feed',{id:a.id,revision:a.revision,...v});set(d=>({...d,alerts:d.alerts.map(x=>x.id===a.id?{...x,...v}:x)}));err('')}
+  try{await api('feed',{id:a.id,revision:a.revision,...v});mutations.current++;previous.current=null;set(d=>({...d,alerts:d.alerts.map(x=>x.id===a.id?{...x,...v}:x)}));err('')}
   catch(e){err(message(e))}
  }
- const admin=data.role==='admin',canReview=admin||data.role==='analyst'
+ const admin=data.role==='admin',canReview=!preview&&(admin||data.role==='analyst')
  const initials=username.split('@')[0].split(/[._-]+/).filter(Boolean).map(s=>s[0]).join('').toUpperCase()
+ const avatar=initials.length>1?initials.slice(0,2):username.slice(0,2).toUpperCase()
  const items=data.alerts
  const active=items.find(x=>x.id===selected),last=data.runs[0]
- const lag=last&&Date.now()-last.checked>2.5*3600000
+ const lag=last&&Date.now()-last.checked>2.5*((data as Page).scheduleMinutes||60)*60000
  const degraded=last?.sources?.filter(s=>!['ok','unchanged'].includes(s.state))||[]
  const filtered=useMemo(()=>snapshot(items,{query,source,confidence,status,savedOnly:section===2,hostsOnly:section===1}),
   [items,query,source,confidence,status,section])
@@ -422,14 +490,15 @@ function Dashboard({username,logout}:{username:string;logout:()=>Promise<void>})
  ]
  return <div className="dashboard" onClick={()=>menu&&open(false)}>
  <header><div className="wrap top"><Brand/><nav>{nav.slice(0,admin?5:4).map((n,j)=>{const Icon=icons[j];return <button className={section===j?'chosen':''} aria-current={section===j?'page':undefined} key={n} onClick={()=>tab(j)}><Icon/>{n}</button>})}</nav>
- <div className="account"><button className="avatar" aria-label="Account menu" aria-expanded={menu} onClick={e=>{e.stopPropagation();open(!menu)}}><span>{initials.length>1?initials.slice(0,2):username.slice(0,2).toUpperCase()}</span><ChevronDown/></button>
- {menu&&<div className="dropdown"><b>{username}{data.role&&<span className="role-label">{data.owner?'Owner':data.role}{data.personalReviews?' · Personal reviews':''}</span>}</b>{admin&&<button onClick={()=>tab(4)}><UsersRound/>Users</button>}<button onClick={()=>{err('');show(true)}}><KeyRound/>Change password</button><button onClick={()=>logout().catch(e=>err(message(e)))}><LogOut/>Sign out</button></div>}</div></div></header>
+ <div className="account"><button className="avatar" aria-label={'Account menu '+avatar} aria-expanded={menu} onClick={e=>{e.stopPropagation();open(!menu)}}><span>{avatar}</span><ChevronDown/></button>
+ {menu&&<div className="dropdown"><b>{username}{data.role&&<span className="role-label">{data.owner?'Owner':data.role}{data.personalReviews?' · Personal reviews':''}</span>}</b>{admin&&<button onClick={()=>tab(4)}><UsersRound/>Users</button>}<Security/>{admin&&<button onClick={()=>setOperations(true)}>Operational controls</button>}<button onClick={()=>{err('');show(true)}}><KeyRound/>Change password</button><button onClick={()=>logout().catch(e=>err(message(e)))}><LogOut/>Sign out</button></div>}</div></div></header>
  <main className="wrap content">{section===4&&admin?<Users/>:<><div className="intro"><div><h1>{nav[section]}</h1><button className="syncDetail" onClick={()=>tab(3)}><i className={!last||lag||last.outcome==='Partial'?'amberDot':''}/>{!last?loading?'Syncing…':'Awaiting first check':(lag?'Check overdue':last.outcome==='Partial'?'Partial check':last.outcome==='Baseline'?'Baseline added':'Last checked')+' · '+time(last.checked)}</button></div>
  <div className="tools">
   <button className="secondary" title="Sync with saved checks" onClick={()=>refresh(true)} disabled={loading}><RefreshCw className={loading?'spin':''}/>Sync</button>
-  {canReview&&section!==3&&<button disabled={loading||!count||data.importing} className="primary" aria-haspopup="dialog" onClick={()=>setExporting(filtered)}><Download/>Export CSV / JSON</button>}
+  {canReview&&section!==3&&<button disabled={loading||!count||data.importing} className="primary" aria-haspopup="dialog" onClick={()=>void prepareExport()}><Download/>Export CSV / JSON</button>}
  </div></div>
  <ErrorBox text={error}/>
+ {preview&&<div className="warn" role="status">{error?'Incomplete view. Sync to retry.':'Showing the first page while the remaining findings load.'} Totals and filters cover this page only. Editing and export require a complete sync.</div>}
  {data.importing&&<div className="warn" role="status"><CircleAlert/>
   Finding import in progress. Results may be incomplete. Exports will resume after the next successful sync.
  </div>}
@@ -469,8 +538,9 @@ function Dashboard({username,logout}:{username:string;logout:()=>Promise<void>})
  <div className="listFoot"><span>{Math.min(count,limit)} of {count} {section===1?(count===1?'unique host':'unique hosts'):(count===1?'finding':'findings')}</span>{limit<count&&<button className="link" onClick={()=>more(limit+25)}>Show more</button>}<button className="link" onClick={reset}>Reset filters</button></div></div>
  <div className="foot"><ShieldCheck/>Public reporting only. Review before changing policy.</div></>}</>}</main>
  {toast&&<div className="toast" role="status"><Check/>{toast}</div>}
- {canReview&&exporting&&<ExportOptions data={exporting} close={()=>setExporting(null)} email={draft=>{setExporting(null);setMail(draft)}}/>}
- {canReview&&mail&&<Drawer title="Email IOCs" onClose={()=>setMail(null)}><EmailList report={mail} from={data.iocSender}/></Drawer>}
+ {admin&&operations&&<Drawer title="Operational controls" onClose={()=>setOperations(false)}><Emergency/></Drawer>}
+ {canReview&&exporting&&<ExportOptions authorize={approval.current} data={exporting} close={()=>setExporting(null)} email={draft=>{setExporting(null);setMail(draft)}}/>}
+ {canReview&&mail&&<Drawer title="Email IOCs" onClose={()=>setMail(null)}><EmailList authorize={()=>approval.current('draft')} report={mail} from={data.iocSender}/></Drawer>}
  {active&&<Detail canReview={canReview} item={active} update={update} error={error} close={()=>select('')}/>}
  {change&&<Drawer title="Change password" small onClose={()=>show(false)}><form className="reader" onSubmit={async e=>{e.preventDefault();try{const form=Object.fromEntries(new FormData(e.currentTarget));if(form.password!==form.confirm)throw Error('Passwords do not match.');await api('account',{action:'change',...form});show(false);err('');say('Password changed')}catch(e){err(message(e))}}}><NewPassword current/><ErrorBox text={error}/><button className="primary big">Update password</button></form></Drawer>}
  </div>

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 import { useEffect, useState } from 'react'
 import { Copy, Download, FileSpreadsheet, Mail, Share } from 'lucide-react'
 import { composeLink, draftFile, validRecipient, validSender, type Mail as Report } from './ioc-mail'
@@ -13,7 +14,7 @@ export function download(file: Blob, name: string) {
   setTimeout(() => URL.revokeObjectURL(url), 30000)
 }
 
-export function EmailList({ report, from: accountEmail }: { report: Report; from: string }) {
+export function EmailList({ report, from: accountEmail, authorize }: { authorize:()=>Promise<boolean>; report: Report; from: string }) {
   const [draftSender, setDraftSender] = useState('')
   const [address, setAddress] = useState('')
   const [note, setNote] = useState('')
@@ -33,6 +34,7 @@ export function EmailList({ report, from: accountEmail }: { report: Report; from
     catch { setCanShare(false) }
   }, [file])
   async function share() {
+    if(!await authorize())return
     setSharing(true)
     setNote('')
     try {
@@ -42,6 +44,7 @@ export function EmailList({ report, from: accountEmail }: { report: Report; from
     } finally { setSharing(false) }
   }
   async function copy() {
+    if(!await authorize())return
     try {
       await navigator.clipboard.writeText(report.body)
       setNote('Copied the full list. Paste it into your email.')
@@ -72,14 +75,17 @@ export function EmailList({ report, from: accountEmail }: { report: Report; from
     <div className="mailSubject"><small>Subject</small><strong>{report.subject}</strong></div>
     <p>{report.summary}</p>
     <div className="emailActions">
-      {inline && <button className="primary" disabled={!valid} onClick={() => {
+      {inline && <button className="primary" disabled={!valid} onClick={async () => {
+        if(!await authorize())return
         window.open(inline, '_blank', 'noopener,noreferrer')
       }}><Mail/>Open Gmail</button>}
-      <button className={inline ? 'secondary' : 'primary'} disabled={!valid || !senderReady} onClick={() => {
+      <button className={inline ? 'secondary' : 'primary'} disabled={!valid || !senderReady} onClick={async () => {
+        if(!await authorize())return
         download(new Blob([draftFile(from, to, report)], { type: 'message/rfc822' }), report.filename.replace(/csv$/, 'eml'))
         setNote('Draft prepared with ' + report.filename + ' attached. Review From before sending.')
       }}><Mail/>Download email draft</button>
-      <button className="secondary" onClick={() => {
+      <button className="secondary" onClick={async () => {
+        if(!await authorize())return
         download(file, report.filename)
         setDownloaded(true)
         setNote('Attach ' + report.filename + ' in your mail app before sending.')
@@ -91,7 +97,8 @@ export function EmailList({ report, from: accountEmail }: { report: Report; from
       'Open the .eml draft with its CSV attachment in your mail app, or download the CSV and attach it yourself.'}
       {senderReady && ' Check that From matches the address above before sending.'}
       {canShare && ' Share CSV uses the account you choose in the receiving app.'}</p>
-    {downloaded && !inline && brief && <button className="link" disabled={!valid} onClick={() => {
+    {downloaded && !inline && brief && <button className="link" disabled={!valid} onClick={async () => {
+        if(!await authorize())return
       if (brief) window.open(brief, '_blank', 'noopener,noreferrer')
     }}>Open Gmail to attach the downloaded CSV</button>}
     <div role="status" className="emailNote">{note}</div>
