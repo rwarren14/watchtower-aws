@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { AlertCircle, Check, Eye, ListChecks, Mail, RefreshCw, Search, ShieldCheck, UserPlus, X } from 'lucide-react'
 import { validRecipient } from './ioc-mail'
@@ -38,7 +39,7 @@ const formatTime = (expires: number) => new Date(expires).toLocaleString('en-US'
 async function requestUsers(body?: object, signal?: AbortSignal): Promise<Roster> {
   const response = await fetch('/api/users', {
     method: body ? 'POST' : 'GET', cache: 'no-store', signal,
-    headers: { 'Content-Type': 'application/json', 'X-Watch': 'browser' },
+    headers: { 'Content-Type': 'application/json', 'X-Watch': 'browser', 'X-Watch-Api': '1' },
     body: body ? JSON.stringify(body) : undefined
   })
   const data = await response.json().catch(() => null) as (Roster & {error?: string}) | null

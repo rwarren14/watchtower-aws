@@ -1,6 +1,9 @@
 AWSTemplateFormatVersion: '2010-09-09'
 Transform: AWS::Serverless-2016-10-31
-Description: Watchtower DNS intelligence, optional public Analyst signup and separate scheduled workers.
+Description: Watchtower 1.3.0. Independent DNS intelligence service with isolated recovery decisions and optional scheduled work.
+
+Metadata:
+  AWSToolsMetrics: {AWSAgentToolkit: aws-cloudformation@3}
 
 Parameters:
   OwnerEmail:
@@ -20,37 +23,115 @@ Parameters:
     AllowedValues: ['true', 'false']
   EnableMonitoring:
     Type: String
-    Default: 'true'
+    Default: 'false'
     AllowedValues: ['true', 'false']
   EnableDelivery:
     Type: String
-    Default: 'true'
+    Default: 'false'
     AllowedValues: ['true', 'false']
 
+
+  ApplicationOrigin: {Type: String, Default: '', AllowedPattern: '^$|https://[a-zA-Z0-9.-]+$'}
+  OriginSecretArn: {Type: String, Default: '', AllowedPattern: '^$|arn:[a-z-]+:secretsmanager:[a-z0-9-]+:[0-9]{12}:secret:[A-Za-z0-9/_+=.@-]+$'}
+  PasskeyDomain: {Type: String, Default: '', AllowedPattern: '^[a-z0-9.-]*$'}
+  TableOverride: {Type: String, Default: '', AllowedPattern: '^$|[a-zA-Z0-9_.-]{3,255}'}
+  Architecture: {Type: String, Default: x86_64, AllowedValues: [x86_64, arm64]}
+  Production: {Type: String, Default: 'true', AllowedValues: ['true','false']}
+  ReviewFirstImport: {Type: String, Default: 'false', AllowedValues: ['true','false']}
+  RestrictedFeeds: {Type: String, Default: '', AllowedPattern: '^[a-z0-9,-]*$'}
+  RetentionDays: {Type: Number, Default: 30, AllowedValues: [7,14,30,60,90,180,365,731]}
+  ScheduleMinutes: {Type: Number, Default: 60, AllowedValues: [15,30,60,120]}
+  AlarmThreshold: {Type: Number, Default: 1, MinValue: 1}
+  HistoryDays: {Type: Number, Default: 90, MinValue: 1, MaxValue: 3650}
+  SnapshotDays: {Type: Number, Default: 90, MinValue: 1, MaxValue: 3650}
+  QuarantineDays: {Type: Number, Default: 30, MinValue: 1, MaxValue: 3650}
+  AuditDays: {Type: Number, Default: 365, MinValue: 1, MaxValue: 3650}
+  FeedChangePercent: {Type: Number, Default: 50, MinValue: 1, MaxValue: 100}
+  RefreshSeconds: {Type: Number, Default: 60, MinValue: 15, MaxValue: 3600}
+  MailBatch: {Type: Number, Default: 50, MinValue: 1, MaxValue: 500}
+  FeedRate: {Type: Number, Default: 15, MinValue: 1, MaxValue: 5000}
+  AccountRate: {Type: Number, Default: 5, MinValue: 1, MaxValue: 500}
+  AdminRate: {Type: Number, Default: 3, MinValue: 1, MaxValue: 100}
+  DefaultRate: {Type: Number, Default: 20, MinValue: 1, MaxValue: 5000}
+  ApiMemory: {Type: Number, Default: 1024, MinValue: 128, MaxValue: 10240}
+  ApiTimeout: {Type: Number, Default: 25, MinValue: 3, MaxValue: 28}
+  ApiConcurrency: {Type: Number, Default: 0, MinValue: 0, MaxValue: 1000}
+  BootstrapMemory: {Type: Number, Default: 1024, MinValue: 128, MaxValue: 10240}
+  BootstrapTimeout: {Type: Number, Default: 15, MinValue: 3, MaxValue: 600}
+  BootstrapConcurrency: {Type: Number, Default: 0, MinValue: 0, MaxValue: 1000}
+  MonitorMemory: {Type: Number, Default: 1024, MinValue: 128, MaxValue: 10240}
+  MonitorTimeout: {Type: Number, Default: 150, MinValue: 3, MaxValue: 600}
+  MonitorConcurrency: {Type: Number, Default: 0, MinValue: 0, MaxValue: 1000}
+  DeliveryMemory: {Type: Number, Default: 1024, MinValue: 128, MaxValue: 10240}
+  DeliveryTimeout: {Type: Number, Default: 180, MinValue: 3, MaxValue: 600}
+  DeliveryConcurrency: {Type: Number, Default: 0, MinValue: 0, MaxValue: 1000}
+  RecoveryMemory: {Type: Number, Default: 1024, MinValue: 128, MaxValue: 10240}
+  RecoveryTimeout: {Type: Number, Default: 15, MinValue: 3, MaxValue: 600}
+  RecoveryConcurrency: {Type: Number, Default: 0, MinValue: 0, MaxValue: 1000}
+
+Mappings:
+  Schedule:
+    '15': {Rate: 'rate(15 minutes)', Slots: 6}
+    '30': {Rate: 'rate(30 minutes)', Slots: 12}
+    '60': {Rate: 'rate(1 hour)', Slots: 24}
+    '120': {Rate: 'rate(2 hours)', Slots: 48}
 Conditions:
+  UseTable: !Not [!Equals [!Ref TableOverride, '']]
+  HasDomain: !Not [!Equals [!Ref ApplicationOrigin, '']]
+  HasEdge: !Not [!Equals [!Ref OriginSecretArn, '']]
+  BoundApi: !Not [!Equals [!Ref ApiConcurrency, 0]]
+  BoundBootstrap: !Not [!Equals [!Ref BootstrapConcurrency, 0]]
+  BoundMonitor: !Not [!Equals [!Ref MonitorConcurrency, 0]]
+  BoundDelivery: !Not [!Equals [!Ref DeliveryConcurrency, 0]]
+  BoundRecovery: !Not [!Equals [!Ref RecoveryConcurrency, 0]]
   MonitoringEnabled: !Equals [!Ref EnableMonitoring, 'true']
   DeliveryEnabled: !Equals [!Ref EnableDelivery, 'true']
 
 Globals:
   Function:
     Runtime: nodejs24.x
-    Architectures: [x86_64]
+    Architectures: [!Ref Architecture]
     Handler: index.handler
-    MemorySize: 1024
     Environment:
       Variables:
-        TABLE_NAME: !Ref Records
-        OWNER_EMAIL: !Ref OwnerEmail
-        SENDER_EMAIL: !Ref SenderEmail
-        APP_ORIGIN: !Sub 'https://${HttpApi}.execute-api.${AWS::Region}.${AWS::URLSuffix}'
-        TOPIC_ARN: !Ref Alerts
+        TABLE_NAME: !If [UseTable, !Ref TableOverride, !Ref Records]
+        SECURITY_TABLE: !Ref Ledger
+        AUDIT_DAYS: !Ref AuditDays
+        SCHEDULE_MINUTES: !Ref ScheduleMinutes
+        APP_ORIGIN: !If [HasDomain, !Ref ApplicationOrigin, !Sub 'https://${HttpApi}.execute-api.${AWS::Region}.${AWS::URLSuffix}']
 
 Resources:
   Records:
     Type: AWS::DynamoDB::Table
+    Metadata:
+      com.aws.cloudformation.Context: {why: "Durable Records", must: ["Retain on deletion and replacement"]}
     DeletionPolicy: Retain
     UpdateReplacePolicy: Retain
     Properties:
+      DeletionProtectionEnabled: true
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - { AttributeName: pk, AttributeType: S }
+        - { AttributeName: sk, AttributeType: S }
+      KeySchema:
+        - { AttributeName: pk, KeyType: HASH }
+        - { AttributeName: sk, KeyType: RANGE }
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+      SSESpecification:
+        SSEEnabled: true
+      TimeToLiveSpecification:
+        AttributeName: ttl
+        Enabled: true
+
+  Ledger:
+    Type: AWS::DynamoDB::Table
+    Metadata:
+      com.aws.cloudformation.Context: {why: "Durable Ledger", must: ["Retain on deletion and replacement"]}
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      DeletionProtectionEnabled: true
       BillingMode: PAY_PER_REQUEST
       AttributeDefinitions:
         - { AttributeName: pk, AttributeType: S }
@@ -90,6 +171,13 @@ Resources:
                   - !GetAtt MonitorErrors.Arn
                   - !GetAtt DeliveryErrors.Arn
                   - !GetAtt BootstrapErrors.Arn
+                  - !GetAtt RecoveryErrors.Arn
+                  - !GetAtt MonitorMissed.Arn
+                  - !GetAtt MonitorTargetFailuresAlarm.Arn
+                  - !GetAtt MonitorExecutionFailuresAlarm.Arn
+                  - !GetAtt DeliveryMissed.Arn
+                  - !GetAtt DeliveryTargetFailuresAlarm.Arn
+                  - !GetAtt DeliveryExecutionFailuresAlarm.Arn
 
   # Only the browser Lambda is reachable through API Gateway.
   HttpApi:
@@ -111,16 +199,54 @@ Resources:
       ApiId: !Ref HttpApi
       RouteKey: '$default'
       Target: !Sub 'integrations/${WebIntegration}'
+  SignInRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: 'POST /api/account'
+      Target: !Sub 'integrations/${WebIntegration}'
+  FeedRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: 'GET /api/feed'
+      Target: !Sub 'integrations/${WebIntegration}'
+  ExportRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: 'POST /api/export'
+      Target: !Sub 'integrations/${WebIntegration}'
+  UsersRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: 'POST /api/users'
+      Target: !Sub 'integrations/${WebIntegration}'
   WebStage:
     Type: AWS::ApiGatewayV2::Stage
-    DependsOn: WebRoute
+    DependsOn: [WebRoute, SignInRoute, FeedRoute, ExportRoute, UsersRoute]
     Properties:
       ApiId: !Ref HttpApi
       StageName: '$default'
       AutoDeploy: true
       DefaultRouteSettings:
-        ThrottlingRateLimit: 20
+        ThrottlingRateLimit: !Ref DefaultRate
         ThrottlingBurstLimit: 40
+      AccessLogSettings:
+        DestinationArn: !GetAtt AccessLogs.Arn
+        Format: '{"id":"$context.requestId","status":"$context.status","route":"$context.routeKey","ms":"$context.responseLatency"}'
+      RouteSettings:
+        'POST /api/account': {ThrottlingRateLimit: !Ref AccountRate, ThrottlingBurstLimit: 10}
+        'GET /api/feed': {ThrottlingRateLimit: !Ref FeedRate, ThrottlingBurstLimit: 30}
+        'POST /api/export': {ThrottlingRateLimit: !Ref FeedRate, ThrottlingBurstLimit: 25}
+        'POST /api/users': {ThrottlingRateLimit: !Ref AdminRate, ThrottlingBurstLimit: 6}
+  AccessLogs:
+    Type: AWS::Logs::LogGroup
+    Metadata:
+      com.aws.cloudformation.Context: {why: "AccessLogs diagnostics", must: ["Exclude sensitive content"]}
+    Properties:
+      RetentionInDays: !Ref RetentionDays
   AllowHttp:
     Type: AWS::Lambda::Permission
     Properties:
@@ -130,14 +256,20 @@ Resources:
       SourceArn: !Sub 'arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${HttpApi}/*'
 
   # Separate roles protect credentials and restrict each function to its partitions.
+  # L decisions, J audit and F policy stay on the separate retained ledger.
+  # V revisions and Q due deliveries stay with application data.
   # U users, S credentials and sessions, I invitations, R rate limits, D dispatch metadata.
-  # A findings, H history and M monitor state. P#<handle> is per-account review state.
+  # A findings, H history and M monitor state. P#id#<immutable-id> holds per-account review state.
   ApiLogs:
     Type: AWS::Logs::LogGroup
+    Metadata:
+      com.aws.cloudformation.Context: {why: "ApiLogs diagnostics", must: ["Exclude sensitive content"]}
     Properties:
-      RetentionInDays: 30
+      RetentionInDays: !Ref RetentionDays
   ApiRole:
     Type: AWS::IAM::Role
+    Metadata:
+      com.aws.cloudformation.Context: {why: "ApiRole isolation", must: ["Keep access scoped to named resources and partitions"]}
     Properties:
       AssumeRolePolicyDocument:
         Version: '2012-10-17'
@@ -154,60 +286,98 @@ Resources:
                 Action: [logs:CreateLogStream, logs:PutLogEvents]
                 Resource: !GetAtt ApiLogs.Arn
               - Effect: Allow
-                Action: [dynamodb:GetItem, dynamodb:Query]
-                Resource: !GetAtt Records.Arn
-                Condition:
-                  'Null': { 'dynamodb:LeadingKeys': 'false' }
-                  ForAllValues:StringEquals:
-                    dynamodb:LeadingKeys: [U, S, I, R, D, A, H, M]
-              - Effect: Allow
                 Action: [dynamodb:GetItem]
-                Resource: !GetAtt Records.Arn
+                Resource: !If [UseTable, !Sub 'arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${TableOverride}', !GetAtt Records.Arn]
                 Condition:
                   'Null': { 'dynamodb:LeadingKeys': 'false' }
                   ForAllValues:StringEquals:
-                    dynamodb:LeadingKeys: [B]
+                    dynamodb:LeadingKeys: [U, S, I, R, D, A, H, M, B, V]
               - Effect: Allow
-                Action: [dynamodb:GetItem, dynamodb:Query, dynamodb:PutItem]
-                Resource: !GetAtt Records.Arn
+                Action: [dynamodb:Query]
+                Resource: !If [UseTable, !Sub 'arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${TableOverride}', !GetAtt Records.Arn]
                 Condition:
                   'Null': { 'dynamodb:LeadingKeys': 'false' }
-                  ForAllValues:StringLike:
-                    dynamodb:LeadingKeys: ['P#*']
+                  ForAllValues:StringEquals:
+                    dynamodb:LeadingKeys: [U, S, A, H, B]
               - Effect: Allow
                 Action: [dynamodb:PutItem]
-                Resource: !GetAtt Records.Arn
+                Resource: !If [UseTable, !Sub 'arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${TableOverride}', !GetAtt Records.Arn]
                 Condition:
                   'Null': { 'dynamodb:LeadingKeys': 'false' }
                   ForAllValues:StringEquals:
-                    dynamodb:LeadingKeys: [U, S, R, A]
+                    dynamodb:LeadingKeys: [U, S, R, A, V, Q]
               - Effect: Allow
                 Action: [dynamodb:DeleteItem]
-                Resource: !GetAtt Records.Arn
+                Resource: !If [UseTable, !Sub 'arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${TableOverride}', !GetAtt Records.Arn]
                 Condition:
                   'Null': { 'dynamodb:LeadingKeys': 'false' }
                   ForAllValues:StringEquals:
                     dynamodb:LeadingKeys: [U, S, I, R]
               - Effect: Allow
                 Action: [dynamodb:ConditionCheckItem]
-                Resource: !GetAtt Records.Arn
+                Resource: !If [UseTable, !Sub 'arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${TableOverride}', !GetAtt Records.Arn]
                 Condition:
                   'Null': { 'dynamodb:LeadingKeys': 'false' }
                   ForAllValues:StringEquals:
-                    dynamodb:LeadingKeys: [U, S, A]
+                    dynamodb:LeadingKeys: [U, S, A, M, B]
+              - Effect: Allow
+                Action: [dynamodb:GetItem, dynamodb:Query, dynamodb:PutItem, dynamodb:DeleteItem]
+                Resource: !If [UseTable, !Sub 'arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${TableOverride}', !GetAtt Records.Arn]
+                Condition:
+                  'Null': { 'dynamodb:LeadingKeys': 'false' }
+                  ForAllValues:StringLike:
+                    dynamodb:LeadingKeys: ['P#*']
+              - Effect: Allow
+                Action: [dynamodb:GetItem, dynamodb:PutItem, dynamodb:ConditionCheckItem]
+                Resource: !GetAtt Ledger.Arn
+                Condition:
+                  'Null': { 'dynamodb:LeadingKeys': 'false' }
+                  ForAllValues:StringEquals:
+                    dynamodb:LeadingKeys: [L, F]
+              - Effect: Allow
+                Action: [dynamodb:PutItem]
+                Resource: !GetAtt Ledger.Arn
+                Condition:
+                  'Null': { 'dynamodb:LeadingKeys': 'false' }
+                  ForAllValues:StringEquals:
+                    dynamodb:LeadingKeys: [J]
+              - !If
+                - HasEdge
+                - Effect: Allow
+                  Action: secretsmanager:GetSecretValue
+                  Resource: !Ref OriginSecretArn
+                - !Ref AWS::NoValue
   Api:
     Type: AWS::Serverless::Function
+    Metadata:
+      com.aws.cloudformation.Context: {why: "Api runtime", must: ["Expose only the browser adapter to HTTP"]}
     Properties:
       CodeUri: dist/api/
-      Timeout: 25
-      Role: !GetAtt ApiRole.Arn
+      MemorySize: !Ref ApiMemory
+      Timeout: !Ref ApiTimeout
+      ReservedConcurrentExecutions: !If [BoundApi, !Ref ApiConcurrency, !Ref AWS::NoValue]
       Environment:
         Variables:
+          OWNER_EMAIL: !Ref OwnerEmail
+          SENDER_EMAIL: !Ref SenderEmail
+          SNAPSHOT_DAYS: !Ref SnapshotDays
+          HISTORY_DAYS: !Ref HistoryDays
+          QUARANTINE_DAYS: !Ref QuarantineDays
+          FEED_CHANGE_PERCENT: !Ref FeedChangePercent
+          FEED_REVIEW_BASELINE: !Ref ReviewFirstImport
+          RESTRICTED_FEEDS: !Ref RestrictedFeeds
           ALLOW_PUBLIC_SIGNUP: !Ref AllowPublicSignup
+          WEBAUTHN_RP_ID: !Ref PasskeyDomain
+          REQUIRE_ADMIN_MFA: !Ref Production
+          ORIGIN_SECRET_ARN: !Ref OriginSecretArn
+          REFRESH_SECONDS: !Ref RefreshSeconds
+      Role: !GetAtt ApiRole.Arn
       LoggingConfig:
         LogGroup: !Ref ApiLogs
   ApiErrors:
     Type: AWS::CloudWatch::Alarm
+    Metadata:
+      com.aws.cloudformation.Context: {why: "ApiErrors detection", must: ["Authorize the alarm ARN on the topic"]}
     Properties:
       AlarmDescription: Watchtower api function reported an invocation error.
       Namespace: AWS/Lambda
@@ -218,16 +388,20 @@ Resources:
       Period: 300
       EvaluationPeriods: 1
       ComparisonOperator: GreaterThanOrEqualToThreshold
-      Threshold: 1
+      Threshold: !Ref AlarmThreshold
       TreatMissingData: notBreaching
       AlarmActions: [!Ref Alerts]
 
   MonitorLogs:
     Type: AWS::Logs::LogGroup
+    Metadata:
+      com.aws.cloudformation.Context: {why: "MonitorLogs diagnostics", must: ["Exclude sensitive content"]}
     Properties:
-      RetentionInDays: 30
+      RetentionInDays: !Ref RetentionDays
   MonitorRole:
     Type: AWS::IAM::Role
+    Metadata:
+      com.aws.cloudformation.Context: {why: "MonitorRole isolation", must: ["Keep access scoped to named resources and partitions"]}
     Properties:
       AssumeRolePolicyDocument:
         Version: '2012-10-17'
@@ -244,37 +418,89 @@ Resources:
                 Action: [logs:CreateLogStream, logs:PutLogEvents]
                 Resource: !GetAtt MonitorLogs.Arn
               - Effect: Allow
-                Action: [dynamodb:GetItem, dynamodb:Query, dynamodb:PutItem, dynamodb:DeleteItem, dynamodb:ConditionCheckItem]
-                Resource: !GetAtt Records.Arn
+                Action: [dynamodb:PutItem]
+                Resource: !If [UseTable, !Sub 'arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${TableOverride}', !GetAtt Records.Arn]
                 Condition:
                   'Null': { 'dynamodb:LeadingKeys': 'false' }
                   ForAllValues:StringEquals:
                     dynamodb:LeadingKeys: [A, H, M, B]
               - Effect: Allow
+                Action: [dynamodb:GetItem, dynamodb:Query, dynamodb:DeleteItem]
+                Resource: !If [UseTable, !Sub 'arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${TableOverride}', !GetAtt Records.Arn]
+                Condition:
+                  'Null': { 'dynamodb:LeadingKeys': 'false' }
+                  ForAllValues:StringEquals:
+                    dynamodb:LeadingKeys: [M, B]
+              - Effect: Allow
+                Action: [dynamodb:ConditionCheckItem]
+                Resource: !If [UseTable, !Sub 'arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${TableOverride}', !GetAtt Records.Arn]
+                Condition:
+                  'Null': { 'dynamodb:LeadingKeys': 'false' }
+                  ForAllValues:StringEquals:
+                    dynamodb:LeadingKeys: [M]
+              - Effect: Allow
+                Action: [dynamodb:BatchGetItem]
+                Resource: !If [UseTable, !Sub 'arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${TableOverride}', !GetAtt Records.Arn]
+                Condition:
+                  'Null': { 'dynamodb:LeadingKeys': 'false' }
+                  ForAllValues:StringEquals:
+                    dynamodb:LeadingKeys: [A]
+              - Effect: Allow
+                Action: [dynamodb:GetItem, dynamodb:ConditionCheckItem]
+                Resource: !GetAtt Ledger.Arn
+                Condition:
+                  'Null': { 'dynamodb:LeadingKeys': 'false' }
+                  ForAllValues:StringEquals:
+                    dynamodb:LeadingKeys: [F, L]
+              - Effect: Allow
+                Action: sqs:SendMessage
+                Resource: !GetAtt MonitorExecutionFailures.Arn
+              - Effect: Allow
                 Action: sns:Publish
                 Resource: !Ref Alerts
   Monitor:
     Type: AWS::Serverless::Function
+    Metadata:
+      com.aws.cloudformation.Context: {why: "Monitor runtime", must: ["Expose only the browser adapter to HTTP"]}
     Properties:
       CodeUri: dist/monitor/
-      Timeout: 150
+      MemorySize: !Ref MonitorMemory
+      Timeout: !Ref MonitorTimeout
+      ReservedConcurrentExecutions: !If [BoundMonitor, !Ref MonitorConcurrency, !Ref AWS::NoValue]
+      Environment:
+        Variables:
+          SNAPSHOT_DAYS: !Ref SnapshotDays
+          HISTORY_DAYS: !Ref HistoryDays
+          QUARANTINE_DAYS: !Ref QuarantineDays
+          FEED_CHANGE_PERCENT: !Ref FeedChangePercent
+          FEED_REVIEW_BASELINE: !Ref ReviewFirstImport
+          RESTRICTED_FEEDS: !Ref RestrictedFeeds
+          TOPIC_ARN: !Ref Alerts
       Role: !GetAtt MonitorRole.Arn
       LoggingConfig:
         LogGroup: !Ref MonitorLogs
       EventInvokeConfig:
-        MaximumRetryAttempts: 0
-        MaximumEventAgeInSeconds: 1800
+        MaximumRetryAttempts: 1
+        MaximumEventAgeInSeconds: 900
+        DestinationConfig:
+          OnFailure:
+            Type: SQS
+            Destination: !GetAtt MonitorExecutionFailures.Arn
       Events:
         Hourly:
           Type: Schedule
           Properties:
-            Schedule: rate(1 hour)
+            Schedule: !FindInMap [Schedule, !Ref ScheduleMinutes, Rate]
             State: !If [MonitoringEnabled, ENABLED, DISABLED]
+            DeadLetterConfig:
+              Arn: !GetAtt MonitorTargetFailures.Arn
             RetryPolicy:
-              MaximumEventAgeInSeconds: 1800
+              MaximumEventAgeInSeconds: 900
               MaximumRetryAttempts: 1
   MonitorErrors:
     Type: AWS::CloudWatch::Alarm
+    Metadata:
+      com.aws.cloudformation.Context: {why: "MonitorErrors detection", must: ["Authorize the alarm ARN on the topic"]}
     Properties:
       AlarmDescription: Watchtower monitor function reported an invocation error.
       Namespace: AWS/Lambda
@@ -285,16 +511,20 @@ Resources:
       Period: 300
       EvaluationPeriods: 1
       ComparisonOperator: GreaterThanOrEqualToThreshold
-      Threshold: 1
+      Threshold: !Ref AlarmThreshold
       TreatMissingData: notBreaching
       AlarmActions: [!Ref Alerts]
 
   DeliveryLogs:
     Type: AWS::Logs::LogGroup
+    Metadata:
+      com.aws.cloudformation.Context: {why: "DeliveryLogs diagnostics", must: ["Exclude sensitive content"]}
     Properties:
-      RetentionInDays: 30
+      RetentionInDays: !Ref RetentionDays
   DeliveryRole:
     Type: AWS::IAM::Role
+    Metadata:
+      com.aws.cloudformation.Context: {why: "DeliveryRole isolation", must: ["Keep access scoped to named resources and partitions"]}
     Properties:
       AssumeRolePolicyDocument:
         Version: '2012-10-17'
@@ -312,25 +542,42 @@ Resources:
                 Resource: !GetAtt DeliveryLogs.Arn
               - Effect: Allow
                 Action: [dynamodb:GetItem]
-                Resource: !GetAtt Records.Arn
+                Resource: !If [UseTable, !Sub 'arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${TableOverride}', !GetAtt Records.Arn]
                 Condition:
                   'Null': { 'dynamodb:LeadingKeys': 'false' }
                   ForAllValues:StringEquals:
-                    dynamodb:LeadingKeys: [D]
+                    dynamodb:LeadingKeys: [D, U]
               - Effect: Allow
-                Action: [dynamodb:Query]
-                Resource: !GetAtt Records.Arn
+                Action: [dynamodb:Query, dynamodb:DeleteItem]
+                Resource: !If [UseTable, !Sub 'arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${TableOverride}', !GetAtt Records.Arn]
                 Condition:
                   'Null': { 'dynamodb:LeadingKeys': 'false' }
                   ForAllValues:StringEquals:
-                    dynamodb:LeadingKeys: [U]
+                    dynamodb:LeadingKeys: [Q]
               - Effect: Allow
                 Action: [dynamodb:PutItem]
-                Resource: !GetAtt Records.Arn
+                Resource: !If [UseTable, !Sub 'arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${TableOverride}', !GetAtt Records.Arn]
                 Condition:
                   'Null': { 'dynamodb:LeadingKeys': 'false' }
                   ForAllValues:StringEquals:
                     dynamodb:LeadingKeys: [U, I, D]
+              - Effect: Allow
+                Action: [dynamodb:GetItem]
+                Resource: !GetAtt Ledger.Arn
+                Condition:
+                  'Null': { 'dynamodb:LeadingKeys': 'false' }
+                  ForAllValues:StringEquals:
+                    dynamodb:LeadingKeys: [L]
+              - Effect: Allow
+                Action: [dynamodb:PutItem]
+                Resource: !GetAtt Ledger.Arn
+                Condition:
+                  'Null': { 'dynamodb:LeadingKeys': 'false' }
+                  ForAllValues:StringEquals:
+                    dynamodb:LeadingKeys: [J]
+              - Effect: Allow
+                Action: sqs:SendMessage
+                Resource: !GetAtt DeliveryExecutionFailures.Arn
               - Effect: Allow
                 Action: ses:SendEmail
                 Resource: !Sub 'arn:${AWS::Partition}:ses:${AWS::Region}:${AWS::AccountId}:identity/${SenderEmail}'
@@ -339,26 +586,43 @@ Resources:
                     ses:FromAddress: !Ref SenderEmail
   Delivery:
     Type: AWS::Serverless::Function
+    Metadata:
+      com.aws.cloudformation.Context: {why: "Delivery runtime", must: ["Expose only the browser adapter to HTTP"]}
     Properties:
       CodeUri: dist/delivery/
-      Timeout: 180
+      MemorySize: !Ref DeliveryMemory
+      Timeout: !Ref DeliveryTimeout
+      ReservedConcurrentExecutions: !If [BoundDelivery, !Ref DeliveryConcurrency, !Ref AWS::NoValue]
+      Environment:
+        Variables:
+          OWNER_EMAIL: !Ref OwnerEmail
+          SENDER_EMAIL: !Ref SenderEmail
+          MAX_MAIL_PER_RUN: !Ref MailBatch
       Role: !GetAtt DeliveryRole.Arn
       LoggingConfig:
         LogGroup: !Ref DeliveryLogs
       EventInvokeConfig:
         MaximumRetryAttempts: 0
-        MaximumEventAgeInSeconds: 1800
+        MaximumEventAgeInSeconds: 900
+        DestinationConfig:
+          OnFailure:
+            Type: SQS
+            Destination: !GetAtt DeliveryExecutionFailures.Arn
       Events:
         Hourly:
           Type: Schedule
           Properties:
-            Schedule: rate(1 hour)
+            Schedule: !FindInMap [Schedule, !Ref ScheduleMinutes, Rate]
             State: !If [DeliveryEnabled, ENABLED, DISABLED]
+            DeadLetterConfig:
+              Arn: !GetAtt DeliveryTargetFailures.Arn
             RetryPolicy:
-              MaximumEventAgeInSeconds: 1800
+              MaximumEventAgeInSeconds: 900
               MaximumRetryAttempts: 1
   DeliveryErrors:
     Type: AWS::CloudWatch::Alarm
+    Metadata:
+      com.aws.cloudformation.Context: {why: "DeliveryErrors detection", must: ["Authorize the alarm ARN on the topic"]}
     Properties:
       AlarmDescription: Watchtower delivery function reported an invocation error.
       Namespace: AWS/Lambda
@@ -369,16 +633,20 @@ Resources:
       Period: 300
       EvaluationPeriods: 1
       ComparisonOperator: GreaterThanOrEqualToThreshold
-      Threshold: 1
+      Threshold: !Ref AlarmThreshold
       TreatMissingData: notBreaching
       AlarmActions: [!Ref Alerts]
 
   BootstrapLogs:
     Type: AWS::Logs::LogGroup
+    Metadata:
+      com.aws.cloudformation.Context: {why: "BootstrapLogs diagnostics", must: ["Exclude sensitive content"]}
     Properties:
-      RetentionInDays: 30
+      RetentionInDays: !Ref RetentionDays
   BootstrapRole:
     Type: AWS::IAM::Role
+    Metadata:
+      com.aws.cloudformation.Context: {why: "BootstrapRole isolation", must: ["Keep access scoped to named resources and partitions"]}
     Properties:
       AssumeRolePolicyDocument:
         Version: '2012-10-17'
@@ -396,35 +664,58 @@ Resources:
                 Resource: !GetAtt BootstrapLogs.Arn
               - Effect: Allow
                 Action: [dynamodb:GetItem]
-                Resource: !GetAtt Records.Arn
+                Resource: !If [UseTable, !Sub 'arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${TableOverride}', !GetAtt Records.Arn]
                 Condition:
                   'Null': { 'dynamodb:LeadingKeys': 'false' }
                   ForAllValues:StringEquals:
                     dynamodb:LeadingKeys: [D, U]
               - Effect: Allow
                 Action: [dynamodb:PutItem]
-                Resource: !GetAtt Records.Arn
+                Resource: !If [UseTable, !Sub 'arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${TableOverride}', !GetAtt Records.Arn]
                 Condition:
                   'Null': { 'dynamodb:LeadingKeys': 'false' }
                   ForAllValues:StringEquals:
                     dynamodb:LeadingKeys: [U, I, D]
               - Effect: Allow
                 Action: [dynamodb:ConditionCheckItem]
-                Resource: !GetAtt Records.Arn
+                Resource: !If [UseTable, !Sub 'arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${TableOverride}', !GetAtt Records.Arn]
                 Condition:
                   'Null': { 'dynamodb:LeadingKeys': 'false' }
                   ForAllValues:StringEquals:
                     dynamodb:LeadingKeys: [D]
+              - Effect: Allow
+                Action: [dynamodb:GetItem]
+                Resource: !GetAtt Ledger.Arn
+                Condition:
+                  'Null': { 'dynamodb:LeadingKeys': 'false' }
+                  ForAllValues:StringEquals:
+                    dynamodb:LeadingKeys: [L]
+              - Effect: Allow
+                Action: [dynamodb:PutItem]
+                Resource: !GetAtt Ledger.Arn
+                Condition:
+                  'Null': { 'dynamodb:LeadingKeys': 'false' }
+                  ForAllValues:StringEquals:
+                    dynamodb:LeadingKeys: [J]
   Bootstrap:
     Type: AWS::Serverless::Function
+    Metadata:
+      com.aws.cloudformation.Context: {why: "Bootstrap runtime", must: ["Expose only the browser adapter to HTTP"]}
     Properties:
       CodeUri: dist/bootstrap/
-      Timeout: 15
+      MemorySize: !Ref BootstrapMemory
+      Timeout: !Ref BootstrapTimeout
+      ReservedConcurrentExecutions: !If [BoundBootstrap, !Ref BootstrapConcurrency, !Ref AWS::NoValue]
+      Environment:
+        Variables:
+          OWNER_EMAIL: !Ref OwnerEmail
       Role: !GetAtt BootstrapRole.Arn
       LoggingConfig:
         LogGroup: !Ref BootstrapLogs
   BootstrapErrors:
     Type: AWS::CloudWatch::Alarm
+    Metadata:
+      com.aws.cloudformation.Context: {why: "BootstrapErrors detection", must: ["Authorize the alarm ARN on the topic"]}
     Properties:
       AlarmDescription: Watchtower bootstrap function reported an invocation error.
       Namespace: AWS/Lambda
@@ -435,14 +726,271 @@ Resources:
       Period: 300
       EvaluationPeriods: 1
       ComparisonOperator: GreaterThanOrEqualToThreshold
-      Threshold: 1
+      Threshold: !Ref AlarmThreshold
       TreatMissingData: notBreaching
       AlarmActions: [!Ref Alerts]
 
 
+  RecoveryLogs:
+    Type: AWS::Logs::LogGroup
+    Metadata:
+      com.aws.cloudformation.Context: {why: "RecoveryLogs diagnostics", must: ["Exclude sensitive content"]}
+    Properties:
+      RetentionInDays: !Ref RetentionDays
+  RecoveryRole:
+    Type: AWS::IAM::Role
+    Metadata:
+      com.aws.cloudformation.Context: {why: "RecoveryRole isolation", must: ["Keep access scoped to named resources and partitions"]}
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: { Service: lambda.amazonaws.com }
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: RecoveryRuntime
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                Resource: !GetAtt RecoveryLogs.Arn
+              - Effect: Allow
+                Action: [dynamodb:GetItem]
+                Resource: !If [UseTable, !Sub 'arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${TableOverride}', !GetAtt Records.Arn]
+                Condition:
+                  'Null': { 'dynamodb:LeadingKeys': 'false' }
+                  ForAllValues:StringEquals:
+                    dynamodb:LeadingKeys: [D, U]
+              - Effect: Allow
+                Action: [dynamodb:PutItem]
+                Resource: !If [UseTable, !Sub 'arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${TableOverride}', !GetAtt Records.Arn]
+                Condition:
+                  'Null': { 'dynamodb:LeadingKeys': 'false' }
+                  ForAllValues:StringEquals:
+                    dynamodb:LeadingKeys: [U, Q]
+              - Effect: Allow
+                Action: [dynamodb:GetItem, dynamodb:PutItem]
+                Resource: !GetAtt Ledger.Arn
+                Condition:
+                  'Null': { 'dynamodb:LeadingKeys': 'false' }
+                  ForAllValues:StringEquals:
+                    dynamodb:LeadingKeys: [L]
+              - Effect: Allow
+                Action: [dynamodb:PutItem]
+                Resource: !GetAtt Ledger.Arn
+                Condition:
+                  'Null': { 'dynamodb:LeadingKeys': 'false' }
+                  ForAllValues:StringEquals:
+                    dynamodb:LeadingKeys: [J]
+  Recovery:
+    Type: AWS::Serverless::Function
+    Metadata:
+      com.aws.cloudformation.Context: {why: "Recovery runtime", must: ["Expose only the browser adapter to HTTP"]}
+    Properties:
+      CodeUri: dist/bootstrap/
+      MemorySize: !Ref RecoveryMemory
+      Timeout: !Ref RecoveryTimeout
+      ReservedConcurrentExecutions: !If [BoundRecovery, !Ref RecoveryConcurrency, !Ref AWS::NoValue]
+      Environment:
+        Variables:
+          OWNER_EMAIL: !Ref OwnerEmail
+          RECOVERY_ENABLED: 'true'
+      Role: !GetAtt RecoveryRole.Arn
+      LoggingConfig:
+        LogGroup: !Ref RecoveryLogs
+  RecoveryErrors:
+    Type: AWS::CloudWatch::Alarm
+    Metadata:
+      com.aws.cloudformation.Context: {why: "RecoveryErrors detection", must: ["Authorize the alarm ARN on the topic"]}
+    Properties:
+      AlarmDescription: Watchtower bootstrap function reported an invocation error.
+      Namespace: AWS/Lambda
+      MetricName: Errors
+      Dimensions:
+        - { Name: FunctionName, Value: !Ref Recovery }
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      Threshold: !Ref AlarmThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref Alerts]
+
+
+  MonitorMissed:
+    Type: AWS::CloudWatch::Alarm
+    Metadata:
+      com.aws.cloudformation.Context: {why: "MonitorMissed detection", must: ["Authorize the alarm ARN on the topic"]}
+    Properties:
+      ActionsEnabled: !If [MonitoringEnabled, true, false]
+      Metrics:
+        - Id: completions
+          ReturnData: false
+          MetricStat:
+            Metric:
+              Namespace: Watchtower
+              MetricName: Completed
+              Dimensions: [{Name: Worker, Value: Monitor}]
+            Period: 300
+            Stat: Sum
+        - Id: heartbeat
+          Expression: FILL(completions, 0)
+          ReturnData: true
+      EvaluationPeriods: !FindInMap [Schedule, !Ref ScheduleMinutes, Slots]
+      Threshold: 1
+      ComparisonOperator: LessThanThreshold
+      TreatMissingData: breaching
+      AlarmActions: [!Ref Alerts]
+  MonitorTargetPolicy:
+    Type: AWS::SQS::QueuePolicy
+    Properties:
+      Queues: [!Ref MonitorTargetFailures]
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: {Service: events.amazonaws.com}
+            Action: sqs:SendMessage
+            Resource: !GetAtt MonitorTargetFailures.Arn
+            Condition:
+              ArnEquals: {'aws:SourceArn': !GetAtt MonitorHourly.Arn}
+  MonitorTargetFailures:
+    Type: AWS::SQS::Queue
+    Metadata:
+      com.aws.cloudformation.Context: {why: "MonitorTargetFailures evidence", must: ["Inspect before any replay"]}
+    Properties:
+      SqsManagedSseEnabled: true
+      MessageRetentionPeriod: 1209600
+  MonitorTargetFailuresAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Metadata:
+      com.aws.cloudformation.Context: {why: "MonitorTargetFailuresAlarm detection", must: ["Authorize the alarm ARN on the topic"]}
+    Properties:
+      Namespace: AWS/SQS
+      MetricName: ApproximateNumberOfMessagesVisible
+      Dimensions: [{Name: QueueName, Value: !GetAtt MonitorTargetFailures.QueueName}]
+      Statistic: Maximum
+      Period: 300
+      EvaluationPeriods: 1
+      ComparisonOperator: GreaterThanThreshold
+      Threshold: 0
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref Alerts]
+  MonitorExecutionFailures:
+    Type: AWS::SQS::Queue
+    Metadata:
+      com.aws.cloudformation.Context: {why: "MonitorExecutionFailures evidence", must: ["Inspect before any replay"]}
+    Properties:
+      SqsManagedSseEnabled: true
+      MessageRetentionPeriod: 1209600
+  MonitorExecutionFailuresAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Metadata:
+      com.aws.cloudformation.Context: {why: "MonitorExecutionFailuresAlarm detection", must: ["Authorize the alarm ARN on the topic"]}
+    Properties:
+      Namespace: AWS/SQS
+      MetricName: ApproximateNumberOfMessagesVisible
+      Dimensions: [{Name: QueueName, Value: !GetAtt MonitorExecutionFailures.QueueName}]
+      Statistic: Maximum
+      Period: 300
+      EvaluationPeriods: 1
+      ComparisonOperator: GreaterThanThreshold
+      Threshold: 0
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref Alerts]
+
+  DeliveryMissed:
+    Type: AWS::CloudWatch::Alarm
+    Metadata:
+      com.aws.cloudformation.Context: {why: "DeliveryMissed detection", must: ["Authorize the alarm ARN on the topic"]}
+    Properties:
+      ActionsEnabled: !If [DeliveryEnabled, true, false]
+      Metrics:
+        - Id: completions
+          ReturnData: false
+          MetricStat:
+            Metric:
+              Namespace: Watchtower
+              MetricName: Completed
+              Dimensions: [{Name: Worker, Value: Delivery}]
+            Period: 300
+            Stat: Sum
+        - Id: heartbeat
+          Expression: FILL(completions, 0)
+          ReturnData: true
+      EvaluationPeriods: !FindInMap [Schedule, !Ref ScheduleMinutes, Slots]
+      Threshold: 1
+      ComparisonOperator: LessThanThreshold
+      TreatMissingData: breaching
+      AlarmActions: [!Ref Alerts]
+  DeliveryTargetPolicy:
+    Type: AWS::SQS::QueuePolicy
+    Properties:
+      Queues: [!Ref DeliveryTargetFailures]
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: {Service: events.amazonaws.com}
+            Action: sqs:SendMessage
+            Resource: !GetAtt DeliveryTargetFailures.Arn
+            Condition:
+              ArnEquals: {'aws:SourceArn': !GetAtt DeliveryHourly.Arn}
+  DeliveryTargetFailures:
+    Type: AWS::SQS::Queue
+    Metadata:
+      com.aws.cloudformation.Context: {why: "DeliveryTargetFailures evidence", must: ["Inspect before any replay"]}
+    Properties:
+      SqsManagedSseEnabled: true
+      MessageRetentionPeriod: 1209600
+  DeliveryTargetFailuresAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Metadata:
+      com.aws.cloudformation.Context: {why: "DeliveryTargetFailuresAlarm detection", must: ["Authorize the alarm ARN on the topic"]}
+    Properties:
+      Namespace: AWS/SQS
+      MetricName: ApproximateNumberOfMessagesVisible
+      Dimensions: [{Name: QueueName, Value: !GetAtt DeliveryTargetFailures.QueueName}]
+      Statistic: Maximum
+      Period: 300
+      EvaluationPeriods: 1
+      ComparisonOperator: GreaterThanThreshold
+      Threshold: 0
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref Alerts]
+  DeliveryExecutionFailures:
+    Type: AWS::SQS::Queue
+    Metadata:
+      com.aws.cloudformation.Context: {why: "DeliveryExecutionFailures evidence", must: ["Inspect before any replay"]}
+    Properties:
+      SqsManagedSseEnabled: true
+      MessageRetentionPeriod: 1209600
+  DeliveryExecutionFailuresAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Metadata:
+      com.aws.cloudformation.Context: {why: "DeliveryExecutionFailuresAlarm detection", must: ["Authorize the alarm ARN on the topic"]}
+    Properties:
+      Namespace: AWS/SQS
+      MetricName: ApproximateNumberOfMessagesVisible
+      Dimensions: [{Name: QueueName, Value: !GetAtt DeliveryExecutionFailures.QueueName}]
+      Statistic: Maximum
+      Period: 300
+      EvaluationPeriods: 1
+      ComparisonOperator: GreaterThanThreshold
+      Threshold: 0
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref Alerts]
+
 Outputs:
+  ApiFunction: {Value: !Ref Api}
+  HttpApiId: {Value: !Ref HttpApi}
+  SecurityTable: {Value: !Ref Ledger}
+  RecoveryFunction: {Value: !Ref Recovery}
+
   AppUrl:
-    Value: !Sub 'https://${HttpApi}.execute-api.${AWS::Region}.${AWS::URLSuffix}'
+    Value: !If [HasDomain, !Ref ApplicationOrigin, !Sub 'https://${HttpApi}.execute-api.${AWS::Region}.${AWS::URLSuffix}']
   BootstrapFunction:
     Description: Use direct IAM-authorized invocation to initialize the owner once.
     Value: !Ref Bootstrap
@@ -451,7 +999,7 @@ Outputs:
   DeliveryFunction:
     Value: !Ref Delivery
   TableName:
-    Value: !Ref Records
+    Value: !If [UseTable, !Ref TableOverride, !Ref Records]
   AlertTopicArn:
     Description: No subscriptions are created automatically.
     Value: !Ref Alerts

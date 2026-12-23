@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: Apache-2.0 */
 .coverage {grid-column:1/-1;padding:24px;container-type:inline-size}
 .health > *, .run > * {min-width:0;overflow-wrap:anywhere}
 .coverage-title,.source-pager,.dataset,.source-review li {
@@ -46,3 +47,13 @@
   .coverage {padding:17px}
   .dataset .secondary {white-space:normal;min-height:44px}
 }
+.feed-controls {border-top:1px solid var(--line);padding:14px 0}
+.feed-controls summary {cursor:pointer;color:var(--green);font-weight:600}
+.feed-controls fieldset {border:0;margin:0;padding:0;min-width:0}
+.feed-controls label {display:grid;font-size:.9rem;gap:4px}
+.feed-controls input,.feed-controls select {font:inherit;padding:9px;border:1px solid var(--line);border-radius:6px;max-width:100%;min-width:0}
+.feed-controls [role=alert] {color:#983010}
+.feed-action {display:flex;gap:10px;align-items:end;flex-wrap:wrap;border-top:1px solid var(--line);padding:12px 0}
+.feed-action strong {margin-right:auto;align-self:center}
+.feed-action label {min-width:0;max-width:100%}
+.feed-action button {white-space:normal;min-height:42px}

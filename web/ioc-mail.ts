@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 import { defang, infobloxCredit, type Finding } from './model'
 import { groupHosts, type Snapshot } from './results'
 

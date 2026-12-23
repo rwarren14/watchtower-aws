@@ -1,10 +1,12 @@
+// SPDX-License-Identifier: Apache-2.0
 import { createHash } from 'node:crypto'
 import { XMLParser } from 'fast-xml-parser'
 import { z } from 'zod'
 import type { Finding, Lead, SourceHealth } from '../web/model.ts'
+import { emptyPolicy, inspect, pausedSource, type Policy } from './feed-policy.ts'
 import { collectInfoblox, type Snapshot } from './infoblox.ts'
 
-export type Checkpoints = { checked: number; catalog?: string; sources?: SourceHealth[]; infoblox?: Snapshot }
+export type Checkpoints = { policy?:Policy; checked: number; catalog?: string; sources?: SourceHealth[]; infoblox?: Snapshot }
 export type Report = {
   catalog: string; total: number; partial: boolean; detail: string
   findings: Finding[]; leads: Lead[]; sources?: SourceHealth[]; infoblox?: Snapshot
@@ -55,7 +57,7 @@ const publishers = [
 async function read(fetcher: typeof fetch, url: string, limit: number) {
   const response = await fetcher(url, {
     signal: AbortSignal.timeout(10_000), redirect: 'error', credentials: 'omit',
-    headers: { 'User-Agent': 'Watchtower/1.2.0 (defensive threat research)' }
+    headers: { 'User-Agent': 'Watchtower/1.3.0 (defensive threat research)' }
   }).catch(() => { throw new Unavailable() })
   if (response.status !== 200 || !response.body || response.redirected) {
     await response.body?.cancel()
@@ -270,7 +272,7 @@ async function research(source: typeof publishers[number], since: number, fetche
     newest = Math.max(newest, date)
     digest.update(JSON.stringify([url, title, published, date, row.description, row.summary, row['content:encoded']]))
     valid++
-    const lead = { title, url, published: day(published) }
+    const lead = { sourceId:id, title, url, published: day(published) }
     const html = field(row['content:encoded'])
     const finding = id === 'microsoft' ? microsoftReport(lead, html) : undefined
     if (finding) findings.push(finding)
@@ -278,7 +280,7 @@ async function research(source: typeof publishers[number], since: number, fetche
       relevant.test([title, field(row.description), field(row.summary), html].join(' '))) leads.push(lead)
   }
   if (!valid) throw Error('No trusted entries')
-  return { name, leads, findings, count: valid, newest: day(newest), digest: digest.digest('hex') }
+  return { name, leads, findings, attempts:entries.length,rejected:entries.length-valid, count: valid, newest: day(newest), digest: digest.digest('hex') }
 }
 
 // State from older releases has no per-source checkpoint. Only those reads need
@@ -286,32 +288,40 @@ async function research(source: typeof publishers[number], since: number, fetche
 export async function collect(sinceMs: number, fetcher: typeof fetch = fetch,
   context: Checkpoints = { checked: Date.now() }) {
   if (!Number.isFinite(sinceMs) || !Number.isFinite(context.checked)) throw Error('Invalid lookback')
-  const { checked } = context
+  const { checked, policy=emptyPolicy() } = context
   const prior = new Map(context.sources?.map(s => [s.id, s]))
   const [kevResult, feeds, intel] = await Promise.all([
-    catalog(fetcher, context, prior.get('kev')).then(data => ({ data }), (error: unknown) => ({ error })),
-    Promise.allSettled(publishers.map(p => {
+    policy.paused.kev ? {error:null} : catalog(fetcher, context, prior.get('kev')).then(data => ({ data }), (error: unknown) => ({ error })),
+    Promise.allSettled(publishers.map(async p => {
+      if (policy.paused[p[0]]) throw new Unavailable()
       const checkpoint = prior.get(p[0])?.success
       return research(p, checkpoint == null ? sinceMs : checkpoint - 2 * msDay, fetcher, checked)
     })),
-    collectInfoblox(context.infoblox, checked, fetcher).catch(() => ({
+    collectInfoblox(context.infoblox, checked, fetcher, policy,prior.get('infoblox')).catch(() => ({
       snapshot: context.infoblox, health: { ...failure('infoblox', 'Infoblox', new Incomplete(), checked,
         prior.get('infoblox')), reason: 'Snapshot processing interrupted' }
     }))
   ])
-  const data = 'data' in kevResult ? kevResult.data : undefined
-  const sources = ['error' in kevResult
-    ? failure('kev', 'CISA KEV', kevResult.error, checked, prior.get('kev'))
-    : success('kev', 'CISA KEV', checked, prior.get('kev'), { ...kevResult.data, count: kevResult.data.total })]
+  const lastKev = prior.get('kev')
+  const status = 'error' in kevResult
+    ? policy.paused.kev ? pausedSource('kev','CISA KEV',checked,lastKev)
+      : failure('kev', 'CISA KEV', kevResult.error, checked, lastKev)
+    : inspect(success('kev', 'CISA KEV', checked, lastKev,
+      {...kevResult.data,count:kevResult.data.total}),lastKev,policy)
+  const data = 'data' in kevResult && status.state!=='quarantined' ? kevResult.data : undefined
+  const sources = [status]
   const findings = data?.findings ?? []
   const leads = new Map<string, Lead>()
   feeds.forEach((r, i) => {
     const [id, name] = publishers[i]
     if (r.status === 'rejected') {
-      sources.push(failure(id, name, r.reason, checked, prior.get(id)))
+      sources.push(policy.paused[id] ? pausedSource(id,name,checked,prior.get(id)) :
+        failure(id, name, r.reason, checked, prior.get(id)))
       return
     }
-    sources.push(success(id, name, checked, prior.get(id), r.value))
+    const verdict = inspect(success(id, name, checked, prior.get(id), r.value),prior.get(id),policy,r.value)
+    sources.push(verdict)
+    if (verdict.state==='quarantined') return
     findings.push(...r.value.findings)
     for (const item of r.value.leads) leads.set(item.url, item)
   })

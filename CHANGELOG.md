@@ -1,5 +1,16 @@
 # Watchtower changes
 
+## Unreleased
+
+- Synced the hosted reference with version 8. After initial setup, the owner can use the Watchtower email and password in a new browser. The offline copy keeps its simulated identity boundary.
+- Both dashboards and their exports omit private monitor notes, including notes on older findings. Stored review decisions and bookmarks are unchanged.
+
+## 1.3.0 — 2026-12-21
+
+- Added Apache 2.0 project licensing, a locked dependency inventory, reproducible web and worker packages and a public hosting contract.
+- Added account security, evidence review, operational controls, isolated security state and checked exports.
+- Added conditional dashboard refresh, bounded reads, failure queues and recovery settings. See the [upgrade guide](docs/operations.md#upgrade-to-130) for migration and recovery requirements.
+
 ## 1.2.0 — Host evidence and source health
 
 - **Exports** use one filtered snapshot across all pages. Download matching hosts as CSV or JSON, prepare an email draft, or explicitly choose full findings as JSON. Counts show when full reports include other hosts.

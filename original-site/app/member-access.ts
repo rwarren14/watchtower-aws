@@ -1,6 +1,7 @@
 import { env } from 'cloudflare:workers'
 import {
  activeMember, cookie, db, derive, digest, fail, json, random, reservedEmail, same, session,
+ ownerLogin, ownerProof, passwordOwnerId,
  validHandle, type Member, type Vault
 } from './server'
 
@@ -53,29 +54,34 @@ export async function register(data:Record<string,unknown>) {
  return json({stage:'ready',username,owner:false},200,cookie(key,lifetime))
 }
 
-export async function memberLogin(data:Record<string,unknown>) {
+export async function passwordLogin(data:Record<string,unknown>) {
  const username=typeof data.username==='string'?data.username.trim().toLowerCase():''
  const password=data.password
  if(!username||username.length>254||typeof password!=='string'||password.length>256)return rejected()
- const m=await db().prepare('SELECT * FROM members WHERE email=?').bind(username).first<Member>()
- const v=await db().prepare('SELECT * FROM vault WHERE id=?').bind(m?.user_id??'').first<Vault>()
+ // Email only selects the credential to check. Neither the supplied address
+ // nor the browser's platform identity can assign an app role.
+ const owner=username===ownerLogin().toLowerCase()
+ const m=owner?null:await db().prepare('SELECT * FROM members WHERE email=?').bind(username).first<Member>()
+ const id=owner?await passwordOwnerId():activeMember(m)?m.user_id:null
+ const v=await db().prepare('SELECT * FROM vault WHERE id=?').bind(id??'').first<Vault>()
  const attempt=await derive(password,v?.salt??random(16))
  const now=Date.now()
- if(!activeMember(m)||!v||v.temporary||v.locked>now)return rejected()
+ if(!id||!v||v.temporary||v.locked>now)return rejected()
  if(!same(attempt,v.verifier)){
   await db().prepare(`UPDATE vault SET locked=CASE WHEN failures>=4 THEN ? ELSE 0 END,
     failures=(failures+1)%5 WHERE id=? AND salt=? AND locked<=?`)
-   .bind(now+900000,m.user_id,v.salt,now).run()
+   .bind(now+900000,id,v.salt,now).run()
   return rejected()
  }
  const token=random()
+ const proof=await (owner?ownerProof(token):digest(token))
  const result=await db().batch([
-  db().prepare('UPDATE vault SET locked=0, failures=0 WHERE id=? AND salt=? AND locked<=?').bind(m.user_id,v.salt,now),
+  db().prepare('UPDATE vault SET locked=0, failures=0 WHERE id=? AND salt=? AND locked<=?').bind(id,v.salt,now),
   db().prepare('DELETE FROM sessions WHERE expires<=?').bind(now),
-  session(m.user_id,await digest(token),v.salt,lifetime,'ready',m.version)
+  session(id,proof,v.salt,lifetime,'ready',m?.version)
  ])
  if(!result[2].meta.changes)return rejected()
- return json({stage:'ready',username:m.email},200,cookie(token,lifetime))
+ return json({stage:'ready',username:owner?ownerLogin():m!.email,owner},200,cookie(token,lifetime))
 }
 
 const pending="user_id IS NULL AND disabled=0 AND delivery IN ('sent','sending') AND expires>? AND invite_hash=?"

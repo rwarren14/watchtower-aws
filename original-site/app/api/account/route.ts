@@ -1,5 +1,5 @@
-import {invitation,memberLogin,register,throttled} from '../../member-access'
-import {context,db,derive,digest,random,cookie,safePost,same,session,fail,json,needsIdentity} from '../../server'
+import {invitation,passwordLogin,register,throttled} from '../../member-access'
+import {context,db,derive,digest,ownerProof,random,cookie,safePost,same,session,fail,json,needsIdentity} from '../../server'
 export const dynamic='force-dynamic'
 export async function GET(req:Request){
  const c=await context(req)
@@ -22,10 +22,9 @@ export async function POST(req:Request){
   if(c&&c.stage!=='login')return fail('Sign out before creating another account.',403)
   return register(data)
  }
- // The platform owner may also choose a separate username at the sign-in
- // screen. Keep the normal password check on the pinned owner identity.
- if(action==='login'&&(!c||(c.stage==='login'&&typeof data.username==='string'&&
-    data.username.trim().toLowerCase()!==c.username.toLowerCase())))return memberLogin(data)
+ // Established accounts all sign in with the same form. Temporary setup
+ // still requires the original Site identity and cannot grant dashboard access.
+ if(action==='login'&&(!c||c.stage==='login'))return passwordLogin(data)
  if(!c)return needsIdentity()
  const {stage,id,v,proof,username}=c
  const now=Date.now()
@@ -47,11 +46,11 @@ export async function POST(req:Request){
   await db().prepare('UPDATE vault SET locked=CASE WHEN failures>=4 THEN ? ELSE 0 END, failures=(failures+1)%5 WHERE id=? AND salt=?').bind(now+900000,id,v!.salt).run()
   return fail('Incorrect sign-in details. Try again.',403)
  }
- if(action==='login'&&(stage==='login'||stage==='start')){
-  if(v.temporary&&v.expires<=now)return fail('Temporary password expired. Reload for a fresh one.',410)
+ if(action==='login'&&c.owner&&stage==='start'&&v.temporary){
+  if(v.expires<=now)return fail('Temporary password expired. Reload for a fresh one.',410)
   if(!same(await derive(password,v.salt),v.verifier)||typeof data.username!=='string'||data.username.toLowerCase().trim()!==username.toLowerCase())return incorrect()
-  const ttl=v.temporary?Math.max(1,Math.floor((v.expires-now)/1000)):43200
-  const scope=v.temporary?'change':'ready'
+  const ttl=Math.max(1,Math.floor((v.expires-now)/1000))
+  const scope='change'
   const token=random()
   const result=await db().batch([db().prepare('UPDATE vault SET failures=0,locked=0 WHERE id=? AND salt=?').bind(id,v.salt),
     db().prepare('DELETE FROM sessions WHERE expires<=? OR (owner=? AND version<>?)').bind(now,id,v.salt),
@@ -66,8 +65,8 @@ export async function POST(req:Request){
   const token=random(),salt=random(16),verifier=await derive(password,salt)
   const results=await db().batch([db().prepare('UPDATE vault SET salt=?,verifier=?,temporary=0,expires=0,locked=0,failures=0 WHERE id=? AND salt=? AND EXISTS(SELECT 1 FROM sessions WHERE proof=? AND owner=? AND expires>?)').bind(salt,verifier,id,v.salt,proof,id,Date.now()),
     db().prepare('DELETE FROM sessions WHERE owner=? AND version=?').bind(id,v.salt),
-    session(id,await digest(token),salt,43200,'ready',c.member?.version)])
-  if(!results[0].meta.changes)return fail('Your session expired. Reload to sign in.',409)
+    session(id,await (c.owner?ownerProof(token):digest(token)),salt,43200,'ready',c.member?.version)])
+  if(!results[0].meta.changes||!results[2].meta.changes)return fail('Your session expired. Reload to sign in.',409)
   return json({stage:'ready'},200,cookie(token,43200))
  }
  return fail('Reload to sign in again.',403)

@@ -20,3 +20,8 @@ coverage/
 *.p12
 packaged.yaml
 samconfig.toml
+
+# Local planning documents
+*[Pp][Rr][Oo][Mm][Pp][Tt]*.[mM][dD]
+*[Pp][Rr][Oo][Mm][Pp][Tt]*.[tT][xX][tT]
+*[Pp][Rr][Oo][Mm][Pp][Tt]*.[mM][aA][rR][kK][dD][oO][wW][nN]

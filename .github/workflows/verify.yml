@@ -23,13 +23,15 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
-          node-version: '24.x'
+          node-version: '24.21.0'
           package-manager-cache: false
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: '3.12'
       - name: Install locked dependencies
-        run: npm ci --no-audit --no-fund
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Check current dependency advisories
+        run: npm audit --audit-level=high --ignore-scripts --registry=https://registry.npmjs.org
       - name: Run both test suites, type checking, build and smoke tests
         run: npm run check
       - name: Validate CloudFormation

@@ -1,8 +1,9 @@
+// SPDX-License-Identifier: Apache-2.0
 // Local, synthetic data only. Imported only by the disposable preview bundle.
 // The sample account uses the regular signup handler and in-memory partitions.
 import {randomUUID, randomBytes} from 'node:crypto'
 import {handler} from '../src/api.ts'
-import {put, write} from '../src/store.ts'
+import {get, put, write} from '../src/store.ts'
 import {parseInfoblox} from '../src/infoblox.ts'
 import {stageSnapshot} from '../src/infoblox-store.ts'
 
@@ -53,7 +54,7 @@ export async function seed() {
   const row = (pk,sk,fields) => put({pk,sk,rev:randomUUID(),...fields},null)
   if (!await write([
     ...[sample,other,kev].map(entry=>row('A',entry.id,{entry})),
-    row('P#'+user,other.id,{revision:other.revision,status:'In review',saved:true}),
+    row('P#id#'+(await get('U',user)).id,other.id,{revision:other.revision,status:'In review',saved:true}),
     row('M','state',{infoblox:{id,newest,count:rows.length},lastComplete:checked}),
     row('H','sample',{run})
   ])) throw Error('Could not seed sample data')

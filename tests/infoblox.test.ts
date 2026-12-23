@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { collectInfoblox, getMatches, parseInfoblox, reviewPage } from '../src/infoblox.ts'
@@ -120,6 +121,8 @@ test('interrupted bulk import resumes, reads bounded pages, and safely retires i
   const matches = await getMatches(snapshot, [rows.at(-1)!.name, rows[0].name, rows[9212].name])
   assert.equal(matches.size, 3)
   await pruneSnapshots(checked + 2 * day)
+  assert.equal((await reviewPage(old, 0)).length, 2)
+  await pruneSnapshots(checked + 90 * day)
   assert.equal(await get('B','m#'+old.id), undefined)
   assert.equal((await list('B')).length, 104)
   assert.deepEqual(await reviewPage(snapshot, 0), rows.slice(0, 25))

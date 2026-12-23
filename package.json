@@ -1,25 +1,30 @@
 {
   "name": "watchtower-aws",
   "private": true,
-  "version": "1.2.0",
+  "version": "1.3.0",
   "type": "module",
   "engines": {
     "node": ">=24.13 <25"
   },
   "scripts": {
+    "benchmark": "node --import tsx scripts/benchmark.mjs",
     "typecheck": "tsc --noEmit",
     "test": "node --import tsx --test tests/*.test.*",
     "build": "npm run typecheck && node scripts/build.mjs",
-    "check": "npm test && npm run test:original && npm run build && node scripts/smoke.mjs",
+    "check": "npm run guard && npm test && npm run test:original && npm run build && node scripts/smoke.mjs",
     "dev": "npm run build && node scripts/local.mjs",
     "demo": "npm run build && node scripts/local.mjs --demo",
-    "test:original": "cd original-site && node --test tests/*.test.mjs"
+    "test:original": "cd original-site && node --test tests/*.test.mjs",
+    "guard": "node scripts/guard.mjs"
   },
   "dependencies": {
     "@aws-sdk/client-dynamodb": "3.1194.0",
+    "@aws-sdk/client-secrets-manager": "3.1194.0",
     "@aws-sdk/client-sesv2": "3.1194.0",
     "@aws-sdk/client-sns": "3.1194.0",
     "@aws-sdk/lib-dynamodb": "3.1194.0",
+    "@simplewebauthn/browser": "14.2.0",
+    "@simplewebauthn/server": "14.2.1",
     "fast-xml-parser": "5.12.1",
     "lucide-react": "1.94.0",
     "react": "19.3.1",
@@ -32,9 +37,11 @@
     "@types/react": "19.3.4",
     "@types/react-dom": "19.3.0",
     "esbuild": "0.28.2",
+    "fflate": "0.8.4",
     "tsx": "4.23.16",
     "typescript": "5.9.3",
     "vite": "8.4.4",
     "yaml": "2.9.1"
-  }
+  },
+  "license": "Apache-2.0"
 }

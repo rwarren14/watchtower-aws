@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: Apache-2.0 */
 .users-page .intro p { color:var(--mid); margin-top:6px }
 .users-page .intro { display:flex; align-items:center }
 .user-layout { display:grid; grid-template-columns:minmax(0,1fr) minmax(245px,24%); align-items:start; gap:20px }

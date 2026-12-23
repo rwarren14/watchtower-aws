@@ -1,6 +1,9 @@
+// SPDX-License-Identifier: Apache-2.0
 import { createHash } from 'node:crypto'
 import type { InfobloxEvidence, InfobloxRow, SourceHealth } from '../web/model.ts'
-import { pruneSnapshots, stageSnapshot, type Snapshot } from './infoblox-store.ts'
+import { inspect, emptyPolicy, pausedSource, type Policy } from './feed-policy.ts'
+import { get } from './store.ts'
+import { retainedSnapshot, pruneSnapshots, stageSnapshot, type Snapshot } from './infoblox-store.ts'
 export { getMatches, reviewPage, type Snapshot } from './infoblox-store.ts'
 
 const source = 'https://raw.githubusercontent.com/infobloxopen/threat-intelligence/main/indicators/combined.csv'
@@ -60,7 +63,7 @@ export function parseInfoblox(text: string, checked: number) {
   const hosts = new Map<string, Map<string, InfobloxEvidence>>()
   const today = new Date(checked).toISOString().slice(0, 10)
   let newest = ''
-  let n = 0
+  let n = 0, attempts = 0, accepted = 0
   for (const record of records(text.replace(/^\ufeff/, ''))) {
     if (++n === 1) {
       if (columns.some((c,i) => c !== record[i])) throw Error('Invalid schema')
@@ -68,11 +71,14 @@ export function parseInfoblox(text: string, checked: number) {
     }
     if (n > rowLimit + 1) throw new BudgetError()
     const [type, value, classification, detected] = record
-    if (type !== 'domain' || (classification !== 'malicious' && classification !== 'suspicious')) continue
+    if (type !== 'domain') continue
+    attempts++
+    if ((classification !== 'malicious' && classification !== 'suspicious')) continue
     const name = domain(value)
     if (!name || !/^\d{4}-\d\d-\d\d$/.test(detected) || detected > today) continue
     const date = Date.parse(detected)
     if (!Number.isFinite(date) || new Date(date).toISOString().slice(0,10) !== detected) continue
+    accepted++
     const observations = hosts.get(name) ?? new Map<string, InfobloxEvidence>()
     observations.set(detected + classification, { classification, detected })
     if (observations.size > 32) throw new BudgetError()
@@ -85,11 +91,11 @@ export function parseInfoblox(text: string, checked: number) {
     return { name, evidence: [...observations.keys()].sort().reverse().map(k => observations.get(k)!) }
   })
   const id = createHash('sha256').update(JSON.stringify(rows)).digest('hex')
-  return { rows, newest, id }
+  return { rows, newest, id, attempts, rejected:attempts-accepted }
 }
 
 async function download(fetcher: typeof fetch, previous?: Snapshot) {
-  const headers = new Headers({ 'User-Agent': 'Watchtower/1.2.0 (defensive threat research)' })
+  const headers = new Headers({ 'User-Agent': 'Watchtower/1.3.0 (defensive threat research)' })
   if (previous?.etag) headers.set('If-None-Match', previous.etag)
   const response = await fetcher(source, { headers, credentials:'omit', redirect:'error', signal:AbortSignal.timeout(10_000) })
   if (!response.redirected && response.status === 304 && previous?.etag) return
@@ -117,24 +123,53 @@ async function download(fetcher: typeof fetch, previous?: Snapshot) {
   return { data:Buffer.concat(chunks, bytes), etag:tag && /^(?:W\/)?"[!#-~]{1,192}"$/.test(tag) ? tag : undefined }
 }
 
-export async function collectInfoblox(previous: Snapshot | undefined, checked: number, fetcher: typeof fetch = fetch):
+export async function collectInfoblox(previous: Snapshot | undefined, checked: number, fetcher: typeof fetch = fetch,
+  policy:Policy=emptyPolicy(), prior?:SourceHealth):
   Promise<{ snapshot?: Snapshot; health: SourceHealth }> {
   const base = { id:'infoblox', name:'Infoblox', attempted:checked }
+  if (policy.paused.infoblox) return {snapshot:previous,health:pausedSource('infoblox','Infoblox',checked,prior)}
   let failure: 'failed' | 'invalid' | 'incomplete' = 'failed'
   try {
+    if (policy.restore) {
+      const snapshot = previous?.id===policy.restore ? previous : await retainedSnapshot(policy.restore)
+      return {snapshot,health:{...base,state:'paused',digest:snapshot.id,count:snapshot.count,
+        newest:snapshot.newest,success:prior?.success,reason:'Using pinned verified snapshot. Resume live collection to replace it.'}}
+    }
     const file = await download(fetcher, previous)
     let snapshot = previous!
     if (file) {
       failure = 'invalid'
-      const { rows, newest, id } = parseInfoblox(new TextDecoder('utf-8', { fatal:true }).decode(file.data), checked)
+      const { rows, newest, id, attempts, rejected } = parseInfoblox(new TextDecoder('utf-8', { fatal:true }).decode(file.data), checked)
+      const fraction = rows.filter(r=>r.evidence[0].classification==='malicious').length/rows.length
+      const shift = previous?.fraction!=null && previous.count>=20 ? Math.abs(fraction-previous.fraction) : 0
+      // Sample deterministic identities across the sorted list, compare with the
+      // full next set to distinguish a wholesale swap from count-preserving churn.
+      const sample = rows.filter((_,i)=>i % Math.ceil(rows.length/128)===0)
+        .map(r=>r.name+'|'+r.evidence[0].classification)
+      let changed = 0
       failure = 'incomplete'
-      if (id !== previous?.id) await stageSnapshot(id, rows, checked)
-      snapshot = { id, count:rows.length, newest, ...(file.etag ? { etag:file.etag } : {}) }
+      if (previous && previous.count>=20 && previous.id!==id) {
+        const before:string[]|undefined = (await get('B','m#'+previous.id))?.sample
+        if (before?.length) {
+          const keys = new Set(rows.map(r=>r.name+'|'+r.evidence[0].classification))
+          changed = before.filter(key=>!keys.has(key)).length/before.length
+        }
+      }
+      const accepted = previous ? { ...base,state:'ok' as const,digest:previous.id,count:previous.count,
+        newest:previous.newest,success:prior?.success??previous.verified??previous.collected,candidate:prior?.candidate } : prior
+      const health = inspect({...base,state:'ok',count:rows.length,digest:id,newest},accepted,policy,
+        {shift,changed,attempts,rejected})
+      if (health.state==='quarantined') return {snapshot:previous,health}
+      snapshot = { id, count:rows.length, newest,fraction,verified:checked,
+        collected:previous?.id===id ? previous.collected??checked : checked,
+        ...(file.etag ? { etag:file.etag } : {}) }
+      if (id !== previous?.id) await stageSnapshot(id, rows, checked, undefined, snapshot,sample)
     }
     // Maintenance errors must not discard a validated import. Retry on the next poll.
     await pruneSnapshots(checked).catch(() => console.warn('Infoblox cleanup deferred'))
+    snapshot = {...snapshot, verified:checked}
     const stale = checked - Date.parse(snapshot.newest) > 180 * day
-    const health: SourceHealth = { ...base, success:checked, newest:snapshot.newest, count:snapshot.count,
+    const health: SourceHealth = { ...base, digest:snapshot.id, success:checked, newest:snapshot.newest, count:snapshot.count,
       state:stale ? 'stale' : previous?.id === snapshot.id ? 'unchanged' : 'ok',
       ...(stale ? { reason:'No publisher detection in the last 180 days.' } : {}) }
     return { snapshot, health }
@@ -143,6 +178,6 @@ export async function collectInfoblox(previous: Snapshot | undefined, checked: n
     const reason = e instanceof BudgetError ? 'Dataset exceeds import limits.' :
       state === 'incomplete' ? 'Snapshot staging interrupted.' :
       state === 'invalid' ? 'Invalid domain dataset.' : 'Source unavailable.'
-    return { snapshot:previous, health:{ ...base, state, count:previous?.count ?? 0, newest:previous?.newest, reason } }
+    return { snapshot:previous, health:{ ...base, state, digest:previous?.id, count:previous?.count ?? 0, newest:previous?.newest, reason } }
   }
 }
