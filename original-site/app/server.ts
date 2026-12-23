@@ -35,7 +35,7 @@ export type Member = {
  email:string; user_id:string|null; role:Role; disabled:number
  expires:number|null; version:string; delivery:string; issue:string|null; sent_at:number|null; changed:number
 }
-export const ownerLogin=()=>env.WATCH_LOGIN||(import.meta.env.DEV?'preview@example.com':'')
+export const ownerLogin=()=>env.WATCH_LOGIN?.trim()||(import.meta.env.DEV?'preview@example.com':'')
 export const reservedEmail=(email:string)=>[ownerLogin(),env.WATCH_OWNER_EMAIL].some(e=>e?.trim().toLowerCase()===email)
 export const inviteSender=env.WATCH_INVITE_SENDER || ownerLogin()
 export function sender(c:{owner:boolean;username:string}){
@@ -51,13 +51,38 @@ export function activeMember(m:Member|null):m is Member & {user_id:string}{
  if(selfRegistered(m))return m.user_id.startsWith('self_')&&validHandle(m.email)&&m.role==='analyst'
  return m.email.includes('@')&&!m.user_id.startsWith('self_')&&['viewer','analyst','admin'].includes(m.role)
 }
+// The owner predates the members table. Only the pinned vault ID is eligible,
+// even if an older vault has the same password or a similar identifier.
+async function pinnedOwner(id:string){
+ return !!ownerLogin() && !!env.WATCH_OWNER_HASH && same(await digest(id),env.WATCH_OWNER_HASH)
+}
+export async function passwordOwnerId(){
+ const candidates=await db().prepare(`SELECT id FROM vault v WHERE v.temporary=0
+   AND NOT EXISTS (SELECT 1 FROM members WHERE user_id=v.id)`).all<{id:string}>()
+ for(const {id} of candidates.results)if(await pinnedOwner(id))return id
+ return null
+}
+
+// Old owner cookies remain bound to the original platform session. Only a
+// fresh, successful password login or password change issues this new proof.
+export const ownerProof=(key:string)=>digest('owner-password:v1:'+key)
+
 export async function context(req:Request){
  const now=Date.now()
  const key=req.headers.get('cookie')?.match(/(?:^|;\s*)__Host-watch=([0-9a-f]{64})(?:;|$)/)?.[1]||''
  const proof=key?await digest(key):''
- // Resolve members solely through a live Watchtower session.
- // The owner has no roster row and must also pass the platform identity check.
+ // Resolve password sessions before looking for a legacy or setup session.
  if(proof){
+  const signed=await ownerProof(key)
+  const owner=await db().prepare(`SELECT v.* FROM sessions s
+    JOIN vault v ON v.id=s.owner AND v.salt=s.version
+    WHERE s.proof=? AND s.scope='ready' AND s.expires>? AND v.temporary=0
+    AND NOT EXISTS (SELECT 1 FROM members WHERE user_id=s.owner)`)
+    .bind(signed,now).first<Vault>()
+  if(owner&&await pinnedOwner(owner.id)){
+   return {id:owner.id,username:ownerLogin(),owner:true,member:null,role:'admin' as Role,
+     v:owner,proof:signed,stage:'ready' as Stage}
+  }
   const m=await db().prepare(`SELECT m.* FROM sessions s
    JOIN members m ON m.user_id=s.owner
    JOIN vault v ON v.id=s.owner AND v.salt=s.version
@@ -70,7 +95,7 @@ export async function context(req:Request){
  }
  const user=await getChatGPTUser()
  const id=user?.userId
- if(!id||!ownerLogin()||!env.WATCH_OWNER_HASH||!same(await digest(id),env.WATCH_OWNER_HASH))return null
+ if(!id||!await pinnedOwner(id))return null
  const v=await db().prepare('SELECT * FROM vault WHERE id=?').bind(id).first<Vault>()
  let stage:Stage=v&&!v.temporary?'login':'start'
  if(v&&proof&&(!v.temporary||v.expires>now)){
@@ -95,6 +120,10 @@ export function writeGuard(c:Access) {
 }
 export function session(id:string,key:string,version:string,ttl:number,scope:Stage,memberVersion?:string){
  const check=memberVersion?' AND EXISTS (SELECT 1 FROM members WHERE user_id=? AND version=? AND disabled=0)':''
- return db().prepare('INSERT INTO sessions (proof,owner,scope,expires,version) SELECT ?,?,?,?,? WHERE EXISTS (SELECT 1 FROM vault WHERE id=? AND salt=?)'+check).bind(key,id,scope,Date.now()+1000*ttl,version,id,version,...(memberVersion?[id,memberVersion]:[]))
+ const now=Date.now()
+ const eligible=scope==='ready'?'temporary=0':'temporary=1 AND expires>?'
+ return db().prepare(`INSERT INTO sessions (proof,owner,scope,expires,version)
+  SELECT ?,?,?,?,? WHERE EXISTS (SELECT 1 FROM vault WHERE id=? AND salt=? AND locked<=? AND ${eligible})`+check)
+  .bind(key,id,scope,now+1000*ttl,version,id,version,now,...(scope==='ready'?[]:[now]),...(memberVersion?[id,memberVersion]:[]))
 }
 export const needsIdentity=()=>fail('Sign in or create a Watchtower account.',401)

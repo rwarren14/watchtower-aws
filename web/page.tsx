@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import {Emergency} from './Emergency'
 import {useEffect,useMemo,useId,useState,useRef,type FormEvent} from 'react'
-import {Bookmark,BookmarkCheck,Check,ChevronDown,ChevronRight,CircleAlert,CircleCheck,Clock3,Copy,Download,ExternalLink,Eye,EyeOff,Globe2,KeyRound,Layers,LockKeyhole,LogOut,Mail,Radio,RefreshCw,Search,ShieldCheck,X,ScanLine,Inbox,History,Database,BookOpen,SignalHigh,SignalMedium,UserRound,UsersRound} from 'lucide-react'
+import {Bookmark,BookmarkCheck,Check,ChevronDown,ChevronRight,CircleAlert,CircleCheck,Clock3,Copy,Download,ExternalLink,Eye,EyeOff,Globe2,KeyRound,Layers,LockKeyhole,LogOut,Mail,Radio,RefreshCw,Search,ShieldCheck,X,Inbox,History,Database,BookOpen,SignalHigh,SignalMedium,UserRound,UsersRound} from 'lucide-react'
 import {defang,infobloxDataset,infobloxLicense,type InfobloxEvidence,type Entry,type Feed,type Role,type Stage,type Lead,type Conf,type Review} from './model'
 
 import {makeMail, type Mail as MailReport} from './ioc-mail'
@@ -207,7 +207,6 @@ function Detail({item:a,update,close,error,canReview}:{item:Entry;canReview:bool
  <h3>Indicators <span>{a.indicators.length}</span></h3>
  {a.indicators.length?a.indicators.map(i=><div className="ioc" key={i.name}><div className="row"><code>{defang(hostKey(i.name))}</code><CopyButton value={defang(hostKey(i.name))} label={'Copy defanged hostname '+defang(hostKey(i.name))}/></div><div className="row"><Confidence value={i.confidence}/><b>{i.role}</b></div><p>{i.evidence}</p>{i.infoblox&&<InfobloxNotes values={i.infoblox}/>}</div>):<p>No specific hostname was attributed to this exploit.</p>}
  <p className="sub">Confidence reflects the reported activity. Verify current use before taking action.</p>
- <div className="gap"><h3><ScanLine/>Potential protective DNS gap</h3>{a.gap}</div>
  <h3>Recommended checks</h3><ol>{a.checks.map(c=><li key={c}>{c}</li>)}</ol>
  <h3>Sources</h3>{a.sources.map(s=><SourceLink key={s.url} title={s.name} url={s.url}/>)}
  <p className="sub">Public reporting only. A DNS query alone cannot establish a successful connection or compromise.</p>

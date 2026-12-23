@@ -104,9 +104,16 @@ function actionable(status:Lifecycle) {
 // A withdrawn report cannot taint corroborating independent reports. Evidence
 // removals survive re-import, domain reclassification and snapshot restoration.
 export function evidenceView(entries:Entry[],policy:Policy,personal:boolean,exporting:boolean, checked=Date.now()):Entry[] {
-  return entries.flatMap(entry=>{
+  // Drop monitor-only notes before any response path, including legacy rows.
+  // Work on copies so filtering never changes the stored review revision.
+  return entries.flatMap(({gap: _privateNote, ...entry})=>{
     const source = entry.provenance?.sourceId ?? (entry.cve ? 'kev' : 'microsoft')
     if (!allowed(source,personal)) return []
+    if (entry.indicators?.length) {
+      entry.indicators = entry.indicators.map(i => ({
+        ...i, evidence: i.evidence?.replace(/\b(?:PDNS|protective DNS) policy\b/gi, 'resolver policy')
+      }))
+    }
     if (!entry.indicators || !entry.published) {
       if (exporting || (personal && !!process.env.RESTRICTED_FEEDS) || Object.keys(policy.states).length) return []
       return [entry]

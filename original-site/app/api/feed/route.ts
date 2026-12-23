@@ -1,3 +1,4 @@
+import type {Finding} from '../../model'
 import {context,db,json,fail,safePost,writeGuard,sender,selfRegistered} from '../../server'
 export const dynamic='force-dynamic'
 const unauthorized=()=>fail('Sign in to see your threat inbox.',401)
@@ -16,9 +17,20 @@ export async function GET(req:Request){
   db().prepare('SELECT * FROM runs ORDER BY checked DESC LIMIT 50'),
   db().prepare("SELECT max(checked) AS ts FROM runs WHERE outcome='Complete'")
  ])
+ // Keep monitor-only analysis out of the dashboard and its JSON exports,
+ // including for older findings. Leave the stored review revision intact.
+ const alerts=list.results.map(({data,saved,baseline,...x})=>{
+  const finding=JSON.parse(String(data)) as Finding & {gap?:string}
+  delete finding.gap
+  // Preserve the historical caveat in older evidence without naming a policy program.
+  for(const indicator of finding.indicators){
+   indicator.evidence=indicator.evidence?.replace(/\b(?:PDNS|protective DNS) policy\b/gi,'resolver policy')
+  }
+  return {...finding,...x,saved:!!saved,baseline:!!baseline}
+ })
  // Only expose the preferred sender to the signed-in dashboard. Keep it
  // independent of submitted login fields, imported reports and monitor data.
- return json({role:c.role,owner:c.owner,personalReviews,iocSender:c.role==='viewer'?'':sender(c),alerts:list.results.map(({data,saved,baseline,...x})=>({...JSON.parse(String(data)),...x,saved:!!saved,baseline:!!baseline})),runs:history.results,lastComplete:last.results[0]?.ts||null})
+ return json({role:c.role,owner:c.owner,personalReviews,iocSender:c.role==='viewer'?'':sender(c),alerts,runs:history.results,lastComplete:last.results[0]?.ts||null})
 }
 export async function POST(req:Request){
  if(!safePost(req))return fail('Reload this page and try again.',403)

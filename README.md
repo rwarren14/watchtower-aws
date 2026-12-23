@@ -28,7 +28,7 @@ Production administrators must enroll a passkey. Only admins manage users and in
 | --- | --- |
 | [web/](web/) | React interface, sign-in, invitations, reviews, CSV and email drafts |
 | [src/](src/) | HTTP API, authentication, storage, research collection and scheduled Lambda workers |
-| [original-site/](original-site/) | Original Watchtower UI, hosted API routes, authentication, D1 schema and SQL migrations for comparison |
+| [original-site/](original-site/) | Hosted Watchtower v8 UI, API routes, authentication, D1 schema and SQL migrations for comparison |
 | [template.yaml](template.yaml) | AWS infrastructure, schedules, IAM, alarms and retention |
 | [tests/](tests/) | Offline fixtures and integration tests |
 
@@ -85,7 +85,7 @@ The collector matches DNS-related KEVs and extracts exact role-bearing hosts fro
 
 - `npm test` runs offline tests for the browser API, authentication, authorization, conditional updates, delivery, collection, deduplication, notification retries, exports and infrastructure.
 - `npm run build` type-checks the project and builds all four Lambda directories in `dist/`.
-- `npm run test:original` runs the 24 hosted reference tests for access control and IOC exports.
+- `npm run test:original` runs 29 hosted reference tests for sign-in, access control, feed privacy and IOC exports.
 - `npm run check` runs the local guard, both test suites, the build and a smoke check of the deployable handlers and web assets. See [contributor checks](CONTRIBUTING.md#local-checks) for the separate dependency audit and template lint.
 - `cfn-lint template.yaml` checks the SAM transform and AWS resource schemas. A real account is required for IAM, SES, SNS and live deployment acceptance testing.
 

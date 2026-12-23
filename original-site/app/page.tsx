@@ -1,6 +1,6 @@
 'use client'
 import {useEffect,useId,useState,useRef,type FormEvent} from 'react'
-import {Bookmark,BookmarkCheck,Check,ChevronDown,ChevronRight,CircleAlert,CircleCheck,Clock3,Copy,Download,ExternalLink,Eye,EyeOff,Globe2,KeyRound,Layers,LockKeyhole,LogOut,Mail,Radio,RefreshCw,Search,ShieldCheck,X,ScanLine,Inbox,History,Database,BookOpen,SignalHigh,SignalMedium,UserRound,UsersRound} from 'lucide-react'
+import {Bookmark,BookmarkCheck,Check,ChevronDown,ChevronRight,CircleAlert,CircleCheck,Clock3,Copy,Download,ExternalLink,Eye,EyeOff,Globe2,KeyRound,Layers,LockKeyhole,LogOut,Mail,Radio,RefreshCw,Search,ShieldCheck,X,Inbox,History,Database,BookOpen,SignalHigh,SignalMedium,UserRound,UsersRound} from 'lucide-react'
 import {defang,type Entry,type Feed,type Role,type Stage,type Conf,type Review} from './model'
 
 import {makeMail, type Mail as MailReport} from './ioc-mail'
@@ -56,7 +56,7 @@ function AccessTabs({register,busy,select}:{register:boolean;busy:boolean;select
 export default function App(){
  const [stage,setStage]=useState<Stage>(),[username,setUsername]=useState(''),[temporary,setTemporary]=useState(''),[error,setError]=useState(''),[busy,setBusy]=useState(false)
  const [invite,setInvite]=useState<{role:Role;expires:number}>()
- const [owner,setOwner]=useState(false),[invalidLink,setInvalidLink]=useState(false)
+ const [invalidLink,setInvalidLink]=useState(false)
  const [register,setRegister]=useState(false)
  const init=useRef(false),inviteToken=useRef(''),requestId=useRef(0)
 
@@ -79,7 +79,7 @@ export default function App(){
    const a=await api('account',token?{action:'inspect',token}:undefined)
    if(id!==requestId.current)return
    if(token&&(a.stage!=='invite'||!a.role||!a.username||!Number.isFinite(a.expires)))return rejectInvite()
-   setUsername(a.username||'');setOwner(!!a.owner)
+   setUsername(a.username||'')
    if(a.stage==='invite'&&a.role)setInvite({role:a.role,expires:a.expires})
    if(a.stage==='start'){
     const first=await api('account',{action:'issue'})
@@ -159,14 +159,13 @@ export default function App(){
      <NewPassword/>
     </>:<>
      <label className="field">Username or email<span className="input"><UserRound/>
-      <input name="username" type="text" autoComplete="username" autoCapitalize="none" spellCheck={false} placeholder="Username or invited email" maxLength={254} required defaultValue={username}/>
+      <input name="username" type="text" autoComplete="username" autoCapitalize="none" spellCheck={false} placeholder="Username or email address" maxLength={254} required defaultValue={username}/>
      </span></label>
      <Password label="Password" auto="current-password"/>
     </>}
     <ErrorBox text={error}/>
     <button className="primary big" disabled={busy}>{busy?(register?'Creating account…':'Signing in…'):register?'Create account and sign in':'Sign in'}</button>
    </form>
-   {!register&&!owner&&<a className="link auth-link" href="/signin-with-chatgpt?return_to=%2F" target="_top">Owner sign-in</a>}
   </div>
  </div></Shell>
  const setup=stage==='start',change=stage==='change'
@@ -205,7 +204,6 @@ function Detail({item:a,update,close,error,canReview}:{item:Entry;canReview:bool
  <h3>Indicators <span>{a.indicators.length}</span></h3>
  {a.indicators.length?a.indicators.map(i=><div className="ioc" key={i.name}><div className="row"><code>{defang(i.name)}</code><CopyButton value={defang(i.name)} label="Copy defanged hostname"/></div><div className="row"><Confidence value={i.confidence}/><b>{i.role}</b></div><p>{i.evidence}</p></div>):<p>No specific hostname was attributed to this exploit.</p>}
  <p className="sub">Confidence reflects the reported activity. Verify current use before taking action.</p>
- <div className="gap"><h3><ScanLine/>Potential protective DNS gap</h3>{a.gap}</div>
  <h3>Recommended checks</h3><ol>{a.checks.map(c=><li key={c}>{c}</li>)}</ol>
  <h3>Sources</h3>{a.sources.map(s=><a key={s.url} href={s.url} target="_blank" rel="noopener noreferrer" className="sourceLink">{s.name}<ExternalLink/></a>)}
  <p className="sub">Public reporting only. A DNS query alone cannot establish a successful connection or compromise.</p>

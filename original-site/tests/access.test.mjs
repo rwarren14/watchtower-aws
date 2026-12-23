@@ -97,11 +97,12 @@ async function send(admin, draft) {
 function workspace(t, seedBeforeInvites) {
   let identity
   const DB = database(t, seedBeforeInvites)
-  const route = handlers({
+  const env = {
     DB, WATCH_MONITOR_HASH:hash(serviceHeaders('monitor')['X-Watch-Proof']),
-    WATCH_INVITATIONS_HASH:hash(serviceHeaders('invitations')['X-Watch-Proof']), WATCH_OWNER_HASH: createHash('sha256').update(ownerId).digest('hex'),
+    WATCH_INVITATIONS_HASH:hash(serviceHeaders('invitations')['X-Watch-Proof']), WATCH_OWNER_HASH: hash(ownerId),
     WATCH_OWNER_EMAIL: 'owner-chatgpt@example.test', WATCH_LOGIN: login, WATCH_PEPPER: pepper,
-  }, async () => identity)
+  }
+  const route = handlers(env, async () => identity)
   function browser(email, userId = 'identity-' + email, cookie = '') {
     return {
       email,
@@ -176,10 +177,119 @@ function workspace(t, seedBeforeInvites) {
     await dispatch({ action: 'sent', id })
     return item
   }
-  return { browser, owner, signIn, DB, deliver }
+  return { browser, owner, signIn, DB, deliver, env }
 }
 
-test('admin access requires the original identity and a completed password setup', async t => {
+test('only the original platform identity can initialize owner credentials', async t => {
+  const { browser, owner, DB } = workspace(t)
+  const guest = browser(null)
+  const credentials = { action:'login', username:login, password }
+  const unknown = await guest.deny('account', { ...credentials, username:'unknown@example.test' }, {}, 403)
+  assert.deepEqual(await guest.deny('account', credentials, {}, 403), unknown)
+  await guest.deny('account', { action:'issue' })
+  assert.equal(DB.prepare('SELECT COUNT(*) AS n FROM vault').first('n'), 0)
+  const { temporary } = await owner.request('account', { action:'issue' })
+  const temporaryLogin = { ...credentials, password:temporary }
+  assert.deepEqual(await guest.deny('account', temporaryLogin, {}, 403), unknown)
+  assert.equal(guest.cookie, '')
+  assert.equal((await owner.request('account', temporaryLogin)).stage, 'change')
+  const unbound = browser(null, null, owner.cookie)
+  await unbound.deny('account', { action:'change', password })
+  await unbound.deny('users')
+  await unbound.deny('feed')
+  assert.equal((await owner.request('account', { action:'change', password })).stage, 'ready')
+  await unbound.deny('feed')
+})
+
+test('owner email and existing password work in a fresh browser and authorize guarded admin writes', async t => {
+  const { browser, signIn, DB } = workspace(t)
+  const original = await signIn()
+  const desktop = browser(null)
+  const credentials = { action:'login', username:'  ' + login.toUpperCase() + '  ', password }
+  for (const headers of [{ Origin:'https://other.example.test' }, { 'X-Watch':null }, { 'Sec-Fetch-Site':'cross-site' }]) {
+    await desktop.deny('account', credentials, headers, 403)
+  }
+  const signedIn = await desktop.request('account', credentials)
+  assert.equal(signedIn.stage, 'ready')
+  assert.equal(signedIn.username, login)
+  assert.ok(desktop.cookie)
+  assert.deepEqual(await desktop.request('account'), {stage:'ready', username:login, owner:true})
+  assert.equal((await desktop.request('feed')).role, 'admin')
+  assert.equal(DB.prepare('SELECT COUNT(*) AS n FROM members').first('n'), 0)
+  const email = 'direct-invite@example.test'
+  const list = await desktop.request('users', create(email))
+  assert.ok(find(list, login).self && find(list, login).owner)
+  assert.equal(find(list, email).delivery, 'draft')
+  await desktop.request('feed', { ...sample, status:'Reviewed' })
+  assert.equal((await original.request('feed')).alerts[0].status, 'Reviewed')
+  const reload = browser(null, null, desktop.cookie)
+  assert.equal((await reload.request('feed')).role, 'admin')
+  await desktop.request('account', { action:'logout' })
+  await reload.deny('users')
+  await desktop.deny('feed')
+  assert.equal((await original.request('feed')).role, 'admin')
+
+  const unrelated = browser('other@example.test')
+  await unrelated.deny('users')
+  await unrelated.deny('account', { ...credentials, password:'wrong password' }, {}, 403)
+  await unrelated.deny('feed')
+  await unrelated.request('account', credentials)
+  assert.equal((await unrelated.request('feed')).role, 'admin')
+  await desktop.request('account', credentials)
+  const beforeChange = browser(null, null, desktop.cookie)
+  const replacement = 'new synthetic owner password'
+  await desktop.deny('account', { action:'change', current:'wrong password', password:replacement })
+  await desktop.request('account', { action:'change', current:password, password:replacement })
+  assert.equal((await desktop.request('feed')).role, 'admin')
+  for (const old of [beforeChange, unrelated, original]) await old.deny('users')
+  const fresh = browser(null)
+  await fresh.deny('account', credentials, {}, 403)
+  await fresh.request('account', { ...credentials, password:replacement })
+  assert.equal((await fresh.request('feed')).role, 'admin')
+  t.mock.timers.enable({ apis:['Date'], now:Date.now() + 12 * 3600000 + 1 })
+  await fresh.deny('users')
+  await fresh.deny('feed', { ...sample, saved:true })
+})
+
+test('owner login denies generically and locks for 15 minutes across independent browsers', async t => {
+  t.mock.timers.enable({ apis:['Date'], now:Date.now() })
+  const { browser, signIn, DB } = workspace(t)
+  await signIn()
+  const credentials = { action:'login', username:login, password }
+  const unknown = await browser(null).deny('account', { ...credentials, username:'unknown@example.test' }, {}, 403)
+  for (let attempt = 1; attempt <= 5; attempt++) {
+    const guest = browser(null)
+    const headers = { 'CF-Connecting-IP':'192.0.2.' + attempt }
+    const result = await guest.deny('account', { ...credentials, password:'wrong password' }, headers, 403)
+    assert.deepEqual(result, unknown)
+    assert.equal(guest.cookie, '')
+    await guest.deny('users')
+  }
+  assert.equal(DB.prepare('SELECT locked FROM vault WHERE id=?').bind(ownerId).first('locked'), Date.now()+900000)
+  const desktop = browser(null)
+  t.mock.timers.tick(899999)
+  assert.deepEqual(await desktop.deny('account', credentials, {}, 403), unknown)
+  await desktop.deny('feed')
+  t.mock.timers.tick(1)
+  await desktop.request('account', credentials)
+  assert.equal((await desktop.request('feed')).role, 'admin')
+})
+
+test('an absent or mismatched owner binding denies both new logins and existing owner sessions', async t => {
+  const { browser, signIn, env } = workspace(t)
+  await signIn()
+  const credentials = { action:'login', username:login, password }
+  const desktop = browser(null)
+  await desktop.request('account', credentials)
+  for (const invalid of [undefined, hash('other-identity')]) {
+    env.WATCH_OWNER_HASH = invalid
+    await browser(null).deny('account', credentials, {}, 403)
+    await desktop.deny('users')
+    await desktop.deny('feed')
+  }
+})
+
+test('neither platform identity alone nor a legacy session confers owner access in a new browser', async t => {
   const { browser, owner, signIn, DB } = workspace(t)
   await owner.deny('users')
   await owner.deny('users', create('recipient@example.test'))
@@ -195,25 +305,27 @@ test('admin access requires the original identity and a completed password setup
   await owner.deny('users', create(owner.email))
   await owner.deny('users', create(login))
   for (const email of [login, owner.email, 'unknown@example.test']) {
-    const outsider = browser(email, 'wrong-id', owner.cookie)
+    const outsider = browser(email, 'wrong-id')
     await outsider.deny('account', { action: 'issue' })
     await outsider.deny('users')
     await outsider.deny('feed')
   }
   const publicPage = browser(null)
   assert.deepEqual(await publicPage.request('account'), {stage:'login', username:'', owner:false})
-  for (const username of [login, owner.email]) {
-    await publicPage.deny('account', {action:'login',username,password})
-    await publicPage.deny('account', {action:'issue',username})
-  }
-  // Even a valid owner cookie requires the original signed-in owner identity.
-  await browser(null, null, owner.cookie).deny('users')
-  await browser(null, null, owner.cookie).deny('feed')
+  await publicPage.deny('account', {action:'login',username:owner.email,password})
+  await publicPage.deny('account', {action:'issue',username:login})
+  // Pre-upgrade cookies must not acquire standalone admin privileges.
+  const oldKey = '1'.repeat(64)
+  DB.prepare("INSERT INTO sessions SELECT ?,id,'ready',?,salt FROM vault WHERE id=?")
+    .bind(hash(oldKey), Date.now()+60000, ownerId).run()
+  const oldBrowser = browser(null, null, '__Host-watch=' + oldKey)
+  await oldBrowser.deny('users')
+  await oldBrowser.deny('feed')
   assert.equal(DB.prepare('SELECT COUNT(*) AS n FROM vault').first('n'), 1)
   // A leftover vault or session from before role enforcement grants no membership.
   DB.prepare("INSERT INTO vault SELECT 'legacy', salt, verifier, temporary, expires, failures, locked FROM vault WHERE id=?").bind(ownerId).run()
   const legacy = browser('legacy@example.test', 'legacy')
-  await legacy.deny('account', { action: 'login', username: login, password })
+  await legacy.deny('account', { action: 'login', username: legacy.email, password })
   await legacy.deny('users')
   const service = browser(null)
   const monitor = serviceHeaders('monitor')
@@ -412,6 +524,25 @@ test('public signup signs in an Analyst, never issues an invitation and cannot g
   await guest.deny('feed')
   await guest.request('account', credentials)
   assert.equal((await guest.request('feed')).role, 'analyst')
+})
+
+test('shared and personal feeds omit monitor-only gap notes and preserve review data', async t => {
+  const { browser, signIn, DB } = workspace(t)
+  const admin = await signIn()
+  const analyst = browser(null)
+  await analyst.request('account', register('feed-analyst'))
+  const record = {id: sample.id, gap: 'internal analysis', checks: ['Review logs'], indicators: [{name: 'example.test', evidence: 'Historical observations do not establish current PDNS policy.'}], sources: []}
+  DB.prepare('UPDATE alerts SET data=?, baseline=1 WHERE id=?').bind(JSON.stringify(record), sample.id).run()
+  for (const user of [admin, analyst]) {
+    const [item] = (await user.request('feed')).alerts
+    assert.equal(Object.hasOwn(item, 'gap'), false)
+    assert.deepEqual(item.checks, record.checks)
+    assert.equal(item.indicators[0].evidence, 'Historical observations do not establish current resolver policy.')
+    assert.equal(item.baseline, true)
+    assert.equal(item.revision, sample.revision)
+  }
+  const stored = DB.prepare('SELECT data FROM alerts WHERE id=?').bind(sample.id).first()
+  assert.deepEqual(JSON.parse(stored.data), record)
 })
 
 test('self-registered Analysts review and bookmark independently of other Analysts and the shared team queue', async t => {

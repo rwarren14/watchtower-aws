@@ -40,6 +40,27 @@ const report:Entry={id:'microsoft-abc',published:stamp(start),title:'Example',ca
     infoblox:[{detected:stamp(start),classification:'malicious'}]}],
   updated:start,saved:true,revision:'r1',status:'Reviewed',baseline:false}
 
+test('feed and exports keep monitor notes private without altering the stored finding', () => {
+  const stored = {...report, gap:'internal note', indicators:[
+    {...report.indicators[0], evidence:'Check current protective DNS policy.'}
+  ]}
+  const before = structuredClone(stored)
+  for (const personal of [false, true]) {
+    for (const exporting of [false, true]) {
+      const [view] = evidenceView([stored], emptyPolicy(), personal, exporting, now)
+      assert.equal(Object.hasOwn(view, 'gap'), false)
+      assert.equal(view.indicators[0].evidence, 'Check current resolver policy.')
+      assert.equal(view.revision, stored.revision)
+      assert.equal(view.saved, stored.saved)
+      assert.equal(view.status, stored.status)
+    }
+  }
+  const [legacy] = evidenceView([{...stored, published:''}], emptyPolicy(), false, false, now)
+  assert.equal(Object.hasOwn(legacy, 'gap'), false)
+  assert.equal(legacy.indicators[0].evidence, 'Check current resolver policy.')
+  assert.deepEqual(stored, before)
+})
+
 test('valid 60,000 → 500 dataset stays quarantined until exact operator approval',async()=>{
   await reset()
   const first=await collectInfoblox(undefined,start,response(csv(60000)))

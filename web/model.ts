@@ -14,7 +14,7 @@ export type Finding={
  category:'DNS exploitation'|'Malicious host'|'Shared service';
  cve?:string; kevAdded?:string; confidence:Conf; summary:string; evidence:string;
  indicators:{name:string;role:string;confidence:Conf;evidence:string;infoblox?:InfobloxEvidence[]}[];
- gap:string; checks:string[]; sources:{name:string;url:string}[]
+ gap?:string; checks:string[]; sources:{name:string;url:string}[]
 }
 export type Entry=Finding & {status:Review; saved:boolean; updated:number; revision:string; baseline:boolean}
 export type Lead={sourceId?:string;title:string;url:string;published:string}

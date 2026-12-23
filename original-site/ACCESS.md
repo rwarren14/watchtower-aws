@@ -1,10 +1,10 @@
 # Original Watchtower access
 
-These historical rules explain the [reference implementation](README.md) and its tests. For the current application, see [account security and recovery](../docs/account-security.md).
+These hosted access rules explain the [reference implementation](README.md) and its tests. For the current application, see [account security and recovery](../docs/account-security.md).
 
 Anyone with the Site URL can choose **Sign in** or **Create account**. The dashboard and its APIs require a Watchtower session. Only admins can manage the roster. An app role gives no Site editing or publishing permissions. Keep the production database and owner binding intact on each deployment. Never publish a previous release that depended on the private hosting gate while public access is enabled.
 
-The owner selects **Owner sign-in** and uses ChatGPT plus a Watchtower password. WATCH_OWNER_HASH is the SHA-256 hex digest of the established owner's stable Site identity. WATCH_LOGIN and WATCH_OWNER_EMAIL reserve the owner addresses. Keep these settings and WATCH_PEPPER in the hosting environment. Existing active members can continue using their email and Watchtower password.
+The owner uses **Sign in** with the Watchtower login email (WATCH_LOGIN) and existing Watchtower password in any browser. The server checks the password against the established owner account whose stable ID matches WATCH_OWNER_HASH. Both WATCH_LOGIN and WATCH_OWNER_EMAIL are reserved. Only WATCH_LOGIN is the app login. The original Site identity is needed only for initial password setup and legacy owner sessions. New password sessions last up to 12 hours. Signing out ends the current session. Changing the password invalidates previous sessions. Keep these settings and WATCH_PEPPER in the hosting environment. Existing active members can continue using their email and Watchtower password.
 
 ## Create a public Analyst account
 
