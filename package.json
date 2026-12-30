@@ -22,7 +22,7 @@
     "@aws-sdk/client-secrets-manager": "3.1194.0",
     "@aws-sdk/client-sesv2": "3.1194.0",
     "@aws-sdk/client-sns": "3.1194.0",
-    "@aws-sdk/lib-dynamodb": "3.1194.0",
+    "@aws-sdk/lib-dynamodb": "3.1197.0",
     "@simplewebauthn/browser": "14.2.0",
     "@simplewebauthn/server": "14.2.1",
     "fast-xml-parser": "5.12.1",
